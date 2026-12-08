@@ -1,0 +1,10 @@
+{
+  "id": 910001,
+  "cluster_id": 900001,
+  "cluster": "https://www.courtlistener.com/api/rest/v4/clusters/900001/",
+  "type": "020lead",
+  "author_id": null,
+  "per_curiam": false,
+  "download_url": null,
+  "html_with_citations": "<p>Synthetic opinion text citing <a class=\"citation\" href=\"/opinion/900050/x/\">999 F.9th 100</a>.</p>"
+}

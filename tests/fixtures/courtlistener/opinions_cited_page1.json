@@ -1,0 +1,19 @@
+{
+  "count": 3,
+  "next": "https://www.courtlistener.com/api/rest/v4/opinions-cited/?cursor=SYNTHETIC_CURSOR_2&citing_opinion=910001",
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "citing_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/910001/",
+      "cited_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/920001/",
+      "depth": 2
+    },
+    {
+      "id": 2,
+      "citing_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/910001/",
+      "cited_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/920002/",
+      "depth": 1
+    }
+  ]
+}

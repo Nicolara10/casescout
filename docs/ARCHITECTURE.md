@@ -302,21 +302,36 @@ Unresolved planner hints are dropped.
 ## 10. HTTP layer, rate limits, errors, observability
 
 **10.1 Read-only allowlist (H2).** `AllowlistTransport` wraps the httpx transport in `sources/`.
-Every request **and every redirect hop** must match a tuple below; anything else raises
-`DisallowedRequest` before any network I/O.
+The gateway validates the request before cache lookup and validates every hop before budget or
+network I/O. The transport repeats the check. The host, method, and entire raw wire path
+(excluding the query) must match a route below. Before matching, the allowlist rejects any
+percent-encoding (including encoded separators), dot segments (`.` or `..`), empty interior
+segments, backslashes, and semicolons. Requests require HTTPS on port 443, no userinfo or
+fragment, and no duplicate or empty query parameter names.
 
 | Host | Method | Path pattern | Use |
 | --- | --- | --- | --- |
-| `www.courtlistener.com` | GET | `/api/rest/v4/{search,opinions,clusters,opinions-cited,courts}/…` | data |
+| `www.courtlistener.com` | GET | `/api/rest/v4/search/`, `/api/rest/v4/opinions-cited/`, `/api/rest/v4/courts/` | collections |
+| `www.courtlistener.com` | GET | `/api/rest/v4/opinions/{id}/`, `/api/rest/v4/clusters/{id}/`, `/api/rest/v4/courts/{court}/` | details |
 | `www.courtlistener.com` | POST | `/api/rest/v4/citation-lookup/` | verification (read-only) |
-| `api.govinfo.gov` | GET | `/packages/{pkg}/…`, `/packages/{pkg}/granules…` | statute metadata and text |
+| `api.govinfo.gov` | GET | `/packages/{name}`, `/packages/{name}/{format}`, `/packages/{name}/granules`, `/packages/{name}/granules/{name}`, `/packages/{name}/granules/{name}/{format}` | statute metadata and text |
 | `api.govinfo.gov` | POST | `/search` | discovery (read-only) |
-| `www.govinfo.gov` | GET | `/link/uscode/{title}/{section}`, `/content/pkg/USCODE-…` | link service and redirect target |
+| `www.govinfo.gov` | GET | `/link/uscode/{title}/{section}` (optional trailing slash) | link service |
+| `www.govinfo.gov` | GET | `/content/pkg/USCODE-{year}-title{title}/{file-format}/{name}` | statute text |
 
-**Test:** parametrized refusals (PUT, DELETE, POST to `/opinions/`, an unknown host) raise with
-zero calls recorded. Redirect case: the first allowed request legitimately receives a 3xx to an
-off-list host; the test asserts `DisallowedRequest` and **zero requests to the disallowed
-destination**.
+Path placeholders are restricted: `id` is 1–12 digits, `court` matches `[a-z0-9]{2,20}`, and
+`name` matches `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. `title` is 1–3 digits, `year` is four digits,
+and `section` matches `[0-9A-Za-z.-]{1,32}`. `format` is `summary`, `htm`, `xml`, or `mods`;
+`file-format` is `html`, `xml`, or `pdf`.
+
+Redirects are followed only for same-origin CourtListener GETs that match the same route rule
+and preserve query parameters, such as a merged-cluster 301 to the canonical cluster. POSTs
+are never redirected. CourtListener pagination `next` URLs must keep the original origin and
+endpoint and may change only `cursor` or `page`.
+
+**Tests:** Refused requests make zero network calls, even with a warm cache. Refused redirect
+hops raise `DisallowedRequest` without contacting the destination. Tests also cover accepted
+cluster redirects and rejected pagination URLs.
 
 **Out-of-band egress**, documented in the README and not reachable from `sources/`: the
 Anthropic SDK (the H7 recipient) and the one-time Hugging Face model download at setup.

@@ -1,0 +1,13 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 3,
+      "citing_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/910001/",
+      "cited_opinion": "https://www.courtlistener.com/api/rest/v4/opinions/920003/",
+      "depth": 1
+    }
+  ]
+}

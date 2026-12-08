@@ -1,0 +1,52 @@
+{
+  "count": 3,
+  "next": "https://www.courtlistener.com/api/rest/v4/search/?cursor=SYNTHETIC_CURSOR_2&q=%22example%22&type=o",
+  "previous": null,
+  "results": [
+    {
+      "cluster_id": 900001,
+      "caseName": "Example Plaintiff v. Example Defendant",
+      "caseNameFull": "Example Plaintiff v. Example Defendant, et al.",
+      "court": "Court of Appeals for the Eleventh Circuit",
+      "court_id": "ca11",
+      "dateFiled": "2001-02-03",
+      "docketNumber": "00-0000",
+      "docket_id": 800001,
+      "citation": ["999 F.9th 999"],
+      "citeCount": 7,
+      "cites": [900050],
+      "status": "Published",
+      "absolute_url": "/opinion/900001/example-plaintiff-v-example-defendant/",
+      "sibling_ids": [910001, 910002],
+      "someFutureField": "ignored",
+      "opinions": [
+        {
+          "id": 910001,
+          "type": "lead-opinion",
+          "author_id": null,
+          "per_curiam": false,
+          "cites": [900050],
+          "snippet": "synthetic <mark>example</mark> snippet",
+          "download_url": null
+        },
+        {
+          "id": 910002,
+          "type": "dissent",
+          "per_curiam": false,
+          "cites": [],
+          "snippet": "synthetic dissent snippet"
+        }
+      ]
+    },
+    {
+      "cluster_id": 900002,
+      "caseName": "Sample Appellant v. Sample Appellee",
+      "court_id": "fla",
+      "dateFiled": "2002-03-04T00:00:00Z",
+      "citation": [],
+      "citeCount": 0,
+      "cites": [],
+      "opinions": [{"id": 910003, "type": "999brandnewcode"}]
+    }
+  ]
+}

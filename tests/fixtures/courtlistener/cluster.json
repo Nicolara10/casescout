@@ -1,0 +1,19 @@
+{
+  "id": 900001,
+  "absolute_url": "/opinion/900001/example-plaintiff-v-example-defendant/",
+  "case_name": "Example Plaintiff v. Example Defendant",
+  "case_name_short": "Example",
+  "case_name_full": "Example Plaintiff v. Example Defendant, et al.",
+  "date_filed": "2001-02-03",
+  "docket_id": 800001,
+  "docket": "https://www.courtlistener.com/api/rest/v4/dockets/800001/",
+  "citations": [{"volume": 999, "reporter": "F.9th", "page": "999", "type": 1}],
+  "judges": "Synthetic, J.",
+  "precedential_status": "Published",
+  "citation_count": 7,
+  "sub_opinions": [
+    "https://www.courtlistener.com/api/rest/v4/opinions/910001/",
+    "https://www.courtlistener.com/api/rest/v4/opinions/910002/"
+  ],
+  "unknown_new_field": {"x": 1}
+}

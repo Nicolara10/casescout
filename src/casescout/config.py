@@ -1,13 +1,17 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env", extra="ignore", env_prefix="CASESCOUT_", env_ignore_empty=True
+        env_file=".env",
+        extra="ignore",
+        env_prefix="CASESCOUT_",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,  # Never log ValidationError.errors() with its default input.
     )
 
     # Secrets are unprefixed, so they need explicit aliases.
@@ -27,6 +31,40 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     data_dir: Path = Path("./data")
     log_level: str = "INFO"
+
+    # H7 operator gate: query-time remote /search/ calls. Read only in composition roots.
+    remote_search_enabled: bool = False
+
+    # CourtListener budget (free tier: 5/min, 50/hr, 125/day; Citation Lookup 60 citations/min).
+    cl_per_minute: int = Field(5, ge=1)
+    cl_per_hour: int = Field(50, ge=1)
+    cl_per_day: int = Field(125, ge=1)
+    cl_query_reserve: int = Field(25, ge=0)  # ingest stops at per_day - reserve (must stay >= 1)
+    cl_lookup_per_minute: int = Field(60, ge=1)
+    cl_query_max_wait: float = Field(15.0, ge=0)  # total wait allowed per query-time call
+
+    # Response size limits (uncompressed bytes) and cache quota.
+    http_max_response_bytes: int = Field(1_000_000, ge=1)
+    http_max_opinion_bytes: int = Field(5_000_000, ge=1)
+    http_cache_max_bytes: int = Field(512 * 1024 * 1024, ge=1)
+
+    # SQLite files for the HTTP cache and API budget; default under data_dir.
+    http_cache_path: Path | None = None
+    api_budget_path: Path | None = None
+
+    @model_validator(mode="after")
+    def _check_budget(self) -> "Settings":
+        if self.cl_query_reserve >= self.cl_per_day:
+            raise ValueError("CASESCOUT_CL_QUERY_RESERVE must be below CASESCOUT_CL_PER_DAY")
+        return self
+
+    @property
+    def http_cache_file(self) -> Path:
+        return self.http_cache_path or self.data_dir / "http_cache.sqlite3"
+
+    @property
+    def api_budget_file(self) -> Path:
+        return self.api_budget_path or self.data_dir / "api_budget.sqlite3"
 
 
 @lru_cache

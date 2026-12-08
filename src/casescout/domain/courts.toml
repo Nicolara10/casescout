@@ -1,0 +1,44 @@
+# In-scope court registry (ARCHITECTURE §1). Small Step-2 data set; Step 4 extends it.
+# `filed_before` is an exclusive cutoff date: ca5 only covers opinions filed before 1981-10-01
+# (Bonner).
+
+[courts.scotus]
+name = "Supreme Court of the United States"
+system = "FEDERAL"
+level = "SUPREME"
+
+[courts.ca11]
+name = "Court of Appeals for the Eleventh Circuit"
+system = "FEDERAL"
+level = "APPELLATE"
+
+[courts.ca5]
+name = "Court of Appeals for the Fifth Circuit"
+system = "FEDERAL"
+level = "APPELLATE"
+filed_before = 1981-10-01
+
+[courts.flnd]
+name = "District Court, N.D. Florida"
+system = "FEDERAL"
+level = "TRIAL"
+
+[courts.flmd]
+name = "District Court, M.D. Florida"
+system = "FEDERAL"
+level = "TRIAL"
+
+[courts.flsd]
+name = "District Court, S.D. Florida"
+system = "FEDERAL"
+level = "TRIAL"
+
+[courts.fla]
+name = "Supreme Court of Florida"
+system = "FLORIDA"
+level = "SUPREME"
+
+[courts.fladistctapp]
+name = "Florida District Courts of Appeal"
+system = "FLORIDA"
+level = "APPELLATE"

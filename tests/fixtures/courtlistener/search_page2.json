@@ -1,0 +1,17 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": "https://www.courtlistener.com/api/rest/v4/search/?cursor=SYNTHETIC_CURSOR_1&q=%22example%22&type=o",
+  "results": [
+    {
+      "cluster_id": 900003,
+      "caseName": "Placeholder Party v. Placeholder Party",
+      "court_id": "scotus",
+      "dateFiled": "1999-01-01",
+      "citation": ["999 U.S. 999"],
+      "citeCount": 1,
+      "cites": [],
+      "opinions": [{"id": 910004, "type": "combined-opinion"}]
+    }
+  ]
+}

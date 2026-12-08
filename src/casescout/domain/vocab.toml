@@ -1,0 +1,86 @@
+# Curated legal-issue vocabulary (ARCHITECTURE §6.2, H7).
+#
+# Only these phrases may be sent to CourtListener as query-time search text. The table key is the
+# TermId. `phrase` is rendered as a quoted CourtListener phrase, so it may contain only letters,
+# digits, spaces and . , ' - / & (checked on load). Operator-editable; this is the Step 2 starter
+# set (~20 terms) and Step 4 grows it to ~200.
+
+[terms.qualified_immunity]
+phrase = "qualified immunity"
+description = "Qualified immunity for government officials"
+
+[terms.sovereign_immunity]
+phrase = "sovereign immunity"
+description = "Sovereign immunity of the state or federal government"
+
+[terms.summary_judgment]
+phrase = "summary judgment standard"
+description = "Summary judgment standard"
+
+[terms.personal_jurisdiction]
+phrase = "personal jurisdiction"
+description = "Personal jurisdiction over a defendant"
+
+[terms.subject_matter_jurisdiction]
+phrase = "subject matter jurisdiction"
+description = "Subject-matter jurisdiction"
+
+[terms.standing]
+phrase = "Article III standing"
+description = "Standing to sue"
+
+[terms.statute_of_limitations]
+phrase = "statute of limitations"
+description = "Limitations periods and accrual"
+
+[terms.breach_of_contract]
+phrase = "breach of contract"
+description = "Breach of contract"
+
+[terms.negligence_duty_of_care]
+phrase = "duty of care"
+description = "Negligence and duty of care"
+
+[terms.premises_liability]
+phrase = "premises liability"
+description = "Premises liability"
+
+[terms.comparative_negligence]
+phrase = "comparative negligence"
+description = "Comparative negligence"
+
+[terms.insurance_bad_faith]
+phrase = "insurance bad faith"
+description = "Insurer bad-faith claims"
+
+[terms.arbitration_agreement]
+phrase = "arbitration agreement"
+description = "Enforceability of arbitration agreements"
+
+[terms.class_certification]
+phrase = "class certification"
+description = "Class certification under Rule 23"
+
+[terms.res_judicata]
+phrase = "res judicata"
+description = "Claim preclusion"
+
+[terms.erie_doctrine]
+phrase = "Erie doctrine"
+description = "Federal courts applying state substantive law"
+
+[terms.excessive_force]
+phrase = "excessive force"
+description = "Excessive force under the Fourth Amendment"
+
+[terms.ineffective_assistance]
+phrase = "ineffective assistance of counsel"
+description = "Ineffective assistance of counsel"
+
+[terms.employment_discrimination]
+phrase = "employment discrimination"
+description = "Title VII and related employment discrimination"
+
+[terms.homestead_exemption]
+phrase = "homestead exemption"
+description = "Homestead protection (Florida)"
