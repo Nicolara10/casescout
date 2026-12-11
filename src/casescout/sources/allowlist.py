@@ -26,13 +26,25 @@ class AllowRule:
     host: str
     method: str
     path: re.Pattern[str]  # must fully match the raw path (no query)
+    # Permitted query-parameter names; ``None`` means unrestricted (CourtListener routes).
+    params: frozenset[str] | None = None
 
 
-def _rule(host: str, method: str, pattern: str) -> AllowRule:
-    return AllowRule(host, method, re.compile(pattern))
+def _rule(host: str, method: str, pattern: str, params: frozenset[str] | None = None) -> AllowRule:
+    return AllowRule(host, method, re.compile(pattern), params)
 
 
 _GOV_PKG = rf"/packages/{_NAME}"
+GOVINFO_API_HOST = "api.govinfo.gov"
+GOVINFO_WWW_HOST = "www.govinfo.gov"
+# Link service (``/link/uscode/{title}/{section}``) and the HTML content it redirects to. The
+# content pattern is public so the gateway's redirect policy uses exactly the allowlist's shape.
+GOVINFO_LINK_PATH = re.compile(r"/link/uscode/(?P<title>[0-9]{1,3})/[0-9A-Za-z.-]{1,32}/?")
+GOVINFO_CONTENT_PATH = re.compile(
+    rf"/content/pkg/USCODE-[0-9]{{4}}-title(?P<title>[0-9]{{1,3}})/html/{_NAME}\.htm"
+)
+_NO_PARAMS: frozenset[str] = frozenset()
+
 ALLOWLIST: tuple[AllowRule, ...] = (
     # CourtListener: exact collection and detail routes only.
     _rule("www.courtlistener.com", "GET", rf"{_CL}/search/"),
@@ -42,19 +54,14 @@ ALLOWLIST: tuple[AllowRule, ...] = (
     _rule("www.courtlistener.com", "GET", rf"{_CL}/courts/"),
     _rule("www.courtlistener.com", "GET", rf"{_CL}/courts/[a-z0-9]{{2,20}}/"),
     _rule("www.courtlistener.com", "POST", rf"{_CL}/citation-lookup/"),
-    # govinfo (Step 3 will tighten these further if needed).
-    _rule(
-        "api.govinfo.gov",
-        "GET",
-        rf"{_GOV_PKG}(/(summary|htm|xml|mods|granules(/{_NAME}(/(summary|htm|xml|mods))?)?))?",
-    ),
-    _rule("api.govinfo.gov", "POST", r"/search"),
-    _rule("www.govinfo.gov", "GET", r"/link/uscode/[0-9]{1,3}/[0-9A-Za-z.-]{1,32}/?"),
-    _rule(
-        "www.govinfo.gov",
-        "GET",
-        rf"/content/pkg/USCODE-[0-9]{{4}}-title[0-9]{{1,3}}/(html|xml|pdf)/{_NAME}",
-    ),
+    # govinfo (federal US Code only). No XML renditions exist for USCODE, and no ``/collections``:
+    # the edition year is found by probing ``/packages/{pkg}/summary``. The API key travels in a
+    # header, so no route accepts an ``api_key`` query parameter.
+    _rule(GOVINFO_API_HOST, "GET", rf"{_GOV_PKG}/(summary|htm|mods)", _NO_PARAMS),
+    _rule(GOVINFO_API_HOST, "GET", rf"{_GOV_PKG}/granules/{_NAME}/(summary|htm)", _NO_PARAMS),
+    _rule(GOVINFO_API_HOST, "POST", r"/search", _NO_PARAMS),  # JSON body; read-only discovery
+    AllowRule(GOVINFO_WWW_HOST, "GET", GOVINFO_LINK_PATH, frozenset({"link-type", "year"})),
+    AllowRule(GOVINFO_WWW_HOST, "GET", GOVINFO_CONTENT_PATH, _NO_PARAMS),
 )
 
 _BAD_PATH_CHARS = re.compile(r"[%\\;\x00-\x20\x7f]")
@@ -76,10 +83,11 @@ class Target:
         return f"{self.scheme}://{self.host}" + ("" if self.port == 443 else f":{self.port}")
 
 
-def _raw_path_and_query(url: httpx.URL) -> tuple[str, str]:
+def _raw_path_and_query(url: httpx.URL) -> tuple[str, str | None]:
+    """Raw path and raw query; the query is ``None`` when there is no ``?`` at all."""
     raw = url.raw_path.decode("ascii", errors="replace")
-    path, _, query = raw.partition("?")
-    return path, query
+    path, sep, query = raw.partition("?")
+    return path, (query if sep else None)
 
 
 def _validate_path(path: str, where: str) -> None:
@@ -105,12 +113,22 @@ def canonical_target(request: httpx.Request, rules: tuple[AllowRule, ...] = ALLO
     path, query = _raw_path_and_query(url)
     _validate_path(path, where)
     host = url.host.lower()
-    if not any(r.host == host and r.method == method and r.path.fullmatch(path) for r in rules):
+    rule = next(
+        (r for r in rules if r.host == host and r.method == method and r.path.fullmatch(path)),
+        None,
+    )
+    if rule is None:
         raise DisallowedRequest(f"request not on the read-only allowlist: {where}")
     params = sorted(url.params.multi_items())
     names = [name for name, _ in params]
     if len(names) != len(set(names)) or "" in names:
         raise DisallowedRequest(f"ambiguous query parameters refused: {where}")
+    if rule.params is not None and (
+        not set(names) <= rule.params
+        # Judge the raw string too: "?", "?;" and "?&" parse to zero names and would slip through.
+        or (query is not None and (not rule.params or not names or ";" in query))
+    ):
+        raise DisallowedRequest(f"query parameter not allowed on this route: {where}")
     return Target(method, url.scheme, host, 443, path, tuple(params))
 
 

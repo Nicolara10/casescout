@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS http_cache (
     body BLOB NOT NULL,
     size INTEGER NOT NULL,
     final_path TEXT,
+    last_modified TEXT,
     stored_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
@@ -57,6 +58,8 @@ class CachedResponse:
     content_type: str | None
     body: bytes
     final_path: str | None = None
+    last_modified: str | None = None  # the server's Last-Modified header, verbatim
+    stored_at: float = 0.0  # when the entry was written (epoch seconds)
 
 
 class HttpCache:
@@ -77,7 +80,7 @@ class HttpCache:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(_SCHEMA)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(http_cache)")}
-            if not {"size", "final_path"} <= columns:
+            if not {"size", "final_path", "last_modified"} <= columns:
                 # This cache is disposable. Older rows don't record validated redirect targets.
                 conn.execute("DROP TABLE http_cache")
                 conn.execute(_SCHEMA)
@@ -112,7 +115,7 @@ class HttpCache:
         now = self._clock()
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT status, content_type, body, expires_at, final_path"
+                "SELECT status, content_type, body, expires_at, final_path, last_modified, stored_at"
                 " FROM http_cache WHERE key = ?",
                 (key,),
             ).fetchone()
@@ -122,7 +125,12 @@ class HttpCache:
                 conn.execute("DELETE FROM http_cache WHERE key = ?", (key,))
                 return None
             return CachedResponse(
-                status=row[0], content_type=row[1], body=row[2], final_path=row[4]
+                status=row[0],
+                content_type=row[1],
+                body=row[2],
+                final_path=row[4],
+                last_modified=row[5],
+                stored_at=row[6],
             )
 
     def delete(self, key: str) -> None:
@@ -144,8 +152,8 @@ class HttpCache:
             conn.execute("DELETE FROM http_cache WHERE expires_at <= ?", (now,))
             conn.execute(
                 "INSERT OR REPLACE INTO http_cache"
-                " (key, status, content_type, body, size, stored_at, expires_at, final_path)"
-                " VALUES (?,?,?,?,?,?,?,?)",
+                " (key, status, content_type, body, size, stored_at, expires_at, final_path,"
+                " last_modified) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     key,
                     response.status_code,
@@ -155,6 +163,7 @@ class HttpCache:
                     now,
                     now + ttl.total_seconds(),
                     final_path,
+                    response.headers.get("last-modified"),
                 ),
             )
             self._evict(conn, keep=key)

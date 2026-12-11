@@ -15,6 +15,7 @@ For one logical request:
    (``parse``) is cached.
 
 Retried: timeouts/connection errors, 502/503/504, and 429 when the server's wait fits our limits.
+A 503 (or 429) with ``Retry-After`` sleeps that long instead of the exponential backoff.
 404 -> ``NotFound``; other 4xx are not retried. A query-priority call has one wait deadline shared
 by coalescing, budget waits, backoff and Retry-After sleeps. A 429 persists a budget cooldown.
 
@@ -28,6 +29,7 @@ from __future__ import annotations
 import email.utils
 import logging
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -46,10 +48,21 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from casescout.sources.allowlist import ALLOWLIST, AllowlistTransport, Target, canonical_target
+from casescout.sources.allowlist import (
+    ALLOWLIST,
+    GOVINFO_API_HOST,
+    GOVINFO_CONTENT_PATH,
+    GOVINFO_LINK_PATH,
+    GOVINFO_WWW_HOST,
+    AllowlistTransport,
+    Target,
+    canonical_target,
+)
 from casescout.sources.budget import (
     CL_API,
     CL_LOOKUP,
+    GOVINFO_API,
+    GOVINFO_WWW,
     ApiBudget,
     Charge,
     Priority,
@@ -67,6 +80,11 @@ _REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 CL_HOST = "www.courtlistener.com"
 _LOOKUP_PATH = "/api/rest/v4/citation-lookup/"
 DEFAULT_MAX_BYTES = 1_000_000
+_COOLDOWN_STATUS = frozenset({429, 503})
+_ERROR_BODY_LIMIT = 65_536  # a 429/503 body is only a hint; never let it block the cooldown
+# Header values we will send: printable ASCII, no leading/trailing space, no control characters.
+_HEADER_VALUE = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?")
+_JSON_ROUTE = ("POST", GOVINFO_API_HOST, "/search")
 
 
 class _DropWireLogs(logging.Filter):
@@ -91,8 +109,32 @@ def configure_logging() -> None:
         handler.addFilter(_wire_log_filter)
 
 
+def _check_govinfo_redirect(source: Target, dest: Target) -> bool:
+    """The only govinfo redirect: link service -> HTML content for the *same title*, no query."""
+    link = GOVINFO_LINK_PATH.fullmatch(source.path)
+    content = GOVINFO_CONTENT_PATH.fullmatch(dest.path)
+    return (
+        source.host == GOVINFO_WWW_HOST
+        and source.method == dest.method == "GET"
+        and dest.origin == source.origin
+        and dest.params == ()
+        and link is not None
+        and content is not None
+        and link["title"] == content["title"]
+    )
+
+
+def _redirect_url(prev: httpx.URL, location: str) -> httpx.URL:
+    """Resolve ``location``; CourtListener redirects keep the query (a merged cluster 301)."""
+    url = prev.join(location)
+    if prev.host == CL_HOST and not url.query and prev.query:
+        url = url.copy_with(query=prev.query)
+    return url
+
+
 def _check_redirect(source: Target, dest: Target, where: str) -> None:
-    """Step 3 may add a separate, narrow govinfo link-service policy here."""
+    if _check_govinfo_redirect(source, dest):
+        return
     if (
         source.method != "GET"
         or dest.method != source.method
@@ -113,7 +155,7 @@ def _check_redirect(source: Target, dest: Target, where: str) -> None:
 def _cooldown_buckets(response: httpx.Response) -> tuple[str, ...]:
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: a pathologically nested hint body
         body = response.text
     if isinstance(body, dict):
         if {"wait_until", "wait_util"} & body.keys() or any(
@@ -129,7 +171,16 @@ def _cooldown_buckets(response: httpx.Response) -> tuple[str, ...]:
 
 
 class _Transient(SourceError):
-    """Retryable failure (timeout, connection error, 502/503/504)."""
+    """Retryable failure (timeout, connection error, 502/503/504).
+
+    ``wait_seconds`` is the server's ``Retry-After`` for a 503 when it fits our limits.
+    """
+
+    def __init__(
+        self, message: str, *, status_code: int | None = None, wait_seconds: float | None = None
+    ) -> None:
+        super().__init__(message, status_code=status_code)
+        self.wait_seconds = wait_seconds
 
 
 class _RateLimited(BudgetExhausted):
@@ -159,6 +210,42 @@ class _Flight:
     error: BaseException | None = None
 
 
+def _kept_headers(raw: httpx.Response, names: tuple[str, ...]) -> list[tuple[bytes, bytes]]:
+    """The named headers as the *original wire bytes*.
+
+    A synthetic response must never be built from decoded ``str`` values: httpx re-encodes those
+    as ASCII, so a non-ASCII value it happily accepted on receipt would raise
+    ``UnicodeEncodeError`` here, ahead of the status handling (and the 429 cooldown) that follows.
+    """
+    wanted = {name.encode("ascii") for name in names}
+    return [(k, v) for k, v in raw.headers.raw if k.lower() in wanted]
+
+
+def parse_retry_after(header: str | None, now: float) -> tuple[float, datetime] | None:
+    """Seconds and instant from a ``Retry-After`` value (delta-seconds or HTTP date), else ``None``.
+
+    Works on the decoded header string only; nothing is re-encoded, so a malformed or non-ASCII
+    wire value is simply unusable (``None``) and can never raise.
+    """
+    if not header or not header.isascii():
+        return None
+    try:
+        seconds = float(header)
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds, datetime.fromtimestamp(now + seconds, UTC)
+    except (OverflowError, OSError):
+        return None
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(header)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=UTC)
+            return max(0.0, when.timestamp() - now), when
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
 def parse_wait_seconds(
     response: httpx.Response, now: float
 ) -> tuple[float | None, datetime | None]:
@@ -167,25 +254,12 @@ def parse_wait_seconds(
     ``Retry-After`` may be seconds or an HTTP date. The Citation Lookup body carries ``wait_until``
     (the docs misspell it ``wait_util``); both are read. Unparseable hints yield ``(None, None)``.
     """
-    header = response.headers.get("retry-after")
-    if header:
-        try:
-            seconds = float(header)
-            if math.isfinite(seconds) and seconds >= 0:
-                return seconds, datetime.fromtimestamp(now + seconds, UTC)
-        except (OverflowError, OSError):
-            pass
-        except ValueError:
-            try:
-                when = email.utils.parsedate_to_datetime(header)
-                if when.tzinfo is None:
-                    when = when.replace(tzinfo=UTC)
-                return max(0.0, when.timestamp() - now), when
-            except (TypeError, ValueError):
-                pass
+    parsed = parse_retry_after(response.headers.get("retry-after"), now)
+    if parsed is not None:
+        return parsed
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return None, None
     if isinstance(body, dict):
         raw = body.get("wait_until") or body.get("wait_util")
@@ -256,6 +330,7 @@ class HttpGateway:
         *,
         params: Mapping[str, str] | None = None,
         data: Mapping[str, str] | None = None,
+        json: Any = None,
         credential: Credential | None = None,
         ttl: timedelta | None = None,
         max_bytes: int = DEFAULT_MAX_BYTES,
@@ -267,8 +342,15 @@ class HttpGateway:
         ``parse`` must raise ``SourceError`` for a malformed or mismatched body; such a response is
         never cached. The budget charge is derived from the request itself, not from the caller.
         """
+        if json is not None:
+            if data is not None:
+                raise ValueError("give either data or json, not both")
+            parts = httpx.URL(url)
+            if (method.upper(), parts.host, parts.path) != _JSON_ROUTE:
+                # Charges are derived per accepted payload format; only govinfo /search takes JSON.
+                raise DisallowedRequest(f"JSON bodies are not accepted for {method} {parts.host}")
         deadline = self.budget.new_deadline() if self._priority is Priority.QUERY else None
-        request = self._client.build_request(method, url, params=params, data=data)
+        request = self._client.build_request(method, url, params=params, data=data, json=json)
         # ``key_for`` validates (allowlist + path canonicalization) before the cache is read; with
         # no cache, ``_attempt`` validates every hop before budget and I/O.
         key = HttpCache.key_for(request) if (self.cache is not None and ttl) else None
@@ -323,10 +405,19 @@ class HttpGateway:
         try:
             self._check_size(len(hit.body), max_bytes, request.url.path)
             if hit.final_path is not None:
-                final = httpx.Request(request.method, request.url.copy_with(path=hit.final_path))
+                url = request.url.copy_with(path=hit.final_path)
+                if request.url.host != CL_HOST:  # only CourtListener redirects keep the query
+                    url = url.copy_with(query=None)
+                final = httpx.Request(request.method, url)
                 _check_redirect(canonical_target(request), canonical_target(final), "cached path")
                 request = final
-            headers = {"content-type": hit.content_type} if hit.content_type else {}
+            headers = []
+            if hit.content_type:
+                headers.append((b"content-type", hit.content_type.encode("utf-8")))
+            if hit.last_modified:
+                headers.append((b"last-modified", hit.last_modified.encode("utf-8")))
+            # when the body was fetched
+            headers.append((b"x-casescout-cached-at", str(hit.stored_at).encode("ascii")))
             response = httpx.Response(
                 hit.status, content=hit.body, headers=headers, request=request
             )
@@ -382,7 +473,7 @@ class HttpGateway:
 
     def _wait(self, state: RetryCallState) -> float:
         exc = state.outcome.exception() if state.outcome else None
-        if isinstance(exc, _RateLimited):
+        if isinstance(exc, (_RateLimited, _Transient)) and exc.wait_seconds is not None:
             return exc.wait_seconds
         return self._backoff(state)
 
@@ -406,8 +497,12 @@ class HttpGateway:
     @staticmethod
     def _charges(request: httpx.Request, target: Target) -> list[Charge]:
         """Derive what a request costs from the request itself (never caller-selected)."""
+        if target.host == GOVINFO_API_HOST:
+            return [Charge(GOVINFO_API, 1)]
+        if target.host == GOVINFO_WWW_HOST:
+            return [Charge(GOVINFO_WWW, 1)]
         if target.host != CL_HOST:
-            return []  # govinfo has no CourtListener budget; Step 3 adds its own bucket
+            return []
         charges = [Charge(CL_API, 1)]
         if target.method == "POST" and target.path == _LOOKUP_PATH:
             form = parse_qs(request.content.decode("utf-8", errors="replace"))
@@ -427,7 +522,10 @@ class HttpGateway:
         for hop in range(self._max_redirects + 1):
             target = canonical_target(current)  # every hop, before budget and I/O
             if credential is not None and target.origin == credential.origin:
-                current.headers[credential.header] = credential.value.get_secret_value()
+                value = credential.value.get_secret_value()
+                if not _HEADER_VALUE.fullmatch(value):  # never reaches the wire, never echoed
+                    raise SourceError("credential value is malformed")
+                current.headers[credential.header] = value
             where = f"{target.method} {target.host}{target.path}"
             charges = self._charges(current, target)
             reservation = self.budget.acquire(charges, self._priority, deadline) if charges else ()
@@ -436,24 +534,43 @@ class HttpGateway:
                 if cached is not None:  # filled while we waited: give the budget back
                     self.budget.release(reservation)
                     return cached
+            failure: str | None = None
             try:
                 raw = self._client.send(current, stream=True)
                 try:
                     logger.debug("response %s: %s", raw.status_code, where)
-                    self._check_encoding(raw, where)
-                    if raw.status_code in _REDIRECT_STATUS:
+                    status = raw.status_code
+                    if 200 <= status < 300:
+                        self._check_encoding(raw, where)
+                        response = self._read_bounded(raw, max_bytes, where)
+                    elif status in _REDIRECT_STATUS:
+                        self._check_encoding(raw, where)
                         current = raw.extensions["casescout.redirect"]
                         continue
-                    response = self._read_bounded(raw, max_bytes, where)
+                    else:
+                        # Classify from status and headers alone. The body is never needed to
+                        # decide (a 400 is "not found", a 429/503 is a cooldown) and a hostile or
+                        # undecodable one must not change that, so it is only a best-effort hint.
+                        response = self._read_hint(
+                            raw, wanted=status == 429 and self._needs_body_hint(raw, charges)
+                        )
                 finally:
                     raw.close()
             except httpx.TooManyRedirects as exc:  # pragma: no cover - redirects are manual
                 raise SourceError(f"too many redirects: {where}") from exc
             except httpx.TransportError as exc:
-                logger.warning("transport error (%s): %s", type(exc).__name__, where)
-                raise _Transient(f"transport error {type(exc).__name__}: {where}") from exc
+                # Only the type survives: a protocol error can quote the request headers, and a
+                # chained cause would carry a credential into tracebacks and logs.
+                failure = type(exc).__name__
+            if failure is not None:
+                logger.warning("transport error (%s): %s", failure, where)
+                raise _Transient(f"transport error {failure}: {where}")
 
-            return self._check_status(response, where, charges, deadline)
+            try:
+                return self._check_status(response, where, charges, deadline)
+            except SourceError as exc:
+                exc.hop_host, exc.hop_path = target.host, target.path
+                raise
         raise SourceError(f"too many redirects: {where}")
 
     @staticmethod
@@ -467,6 +584,43 @@ class HttpGateway:
         if size > max_bytes:
             raise SourceError(f"response exceeds the {max_bytes}-byte limit: {where}")
 
+    def _needs_body_hint(self, raw: httpx.Response, charges: list[Charge]) -> bool:
+        """Whether a 429's body must be consulted to act on it.
+
+        CourtListener's body says *which* of its two buckets to cool down, so it is read (best
+        effort). For govinfo the charged bucket is known from the hop, so a usable ``Retry-After``
+        header is enough and the body is never iterated (a slow stream must not delay the shared
+        cooldown). Without a usable header the body may still carry a wait hint.
+        """
+        if any(c.bucket in (CL_API, CL_LOOKUP) for c in charges):
+            return True
+        return parse_retry_after(raw.headers.get("retry-after"), self._clock()) is None
+
+    @staticmethod
+    def _read_hint(raw: httpx.Response, *, wanted: bool) -> httpx.Response:
+        """An error response reduced to status, ``Retry-After`` and an optional small body.
+
+        Never raises: a body that fails to read (reset, timeout, bad encoding), is compressed or
+        is oversized is simply absent. Only a 429 body (CourtListener's throttle hint) is wanted.
+        """
+        body = bytearray()
+        encodings = raw.headers.get_list("content-encoding", split_commas=True)
+        if wanted and all(e.strip().lower() == "identity" for e in encodings):
+            try:
+                for chunk in (raw.content,) if raw.is_stream_consumed else raw.iter_raw():
+                    body.extend(chunk)
+                    if len(body) > _ERROR_BODY_LIMIT:
+                        body.clear()
+                        break
+            except (httpx.HTTPError, httpx.StreamError, OSError):
+                body.clear()
+        return httpx.Response(
+            raw.status_code,
+            headers=_kept_headers(raw, ("content-type", "retry-after")),
+            content=bytes(body),
+            request=raw.request,
+        )
+
     @staticmethod
     def _read_bounded(raw: httpx.Response, max_bytes: int, where: str) -> httpx.Response:
         body = bytearray()
@@ -474,9 +628,11 @@ class HttpGateway:
         for chunk in (raw.content,) if raw.is_stream_consumed else raw.iter_raw():
             HttpGateway._check_size(len(body) + len(chunk), max_bytes, where)
             body.extend(chunk)
-        keep = {k: raw.headers[k] for k in ("content-type", "retry-after") if k in raw.headers}
         return httpx.Response(
-            raw.status_code, headers=keep, content=bytes(body), request=raw.request
+            raw.status_code,
+            headers=_kept_headers(raw, ("content-type", "retry-after", "last-modified")),
+            content=bytes(body),
+            request=raw.request,
         )
 
     def _prepare_redirect(self, response: httpx.Response) -> None:
@@ -490,9 +646,7 @@ class HttpGateway:
         if not location or source.method != "GET":
             raise DisallowedRequest(f"redirect refused: {where}")
         try:
-            url = prev.url.join(location)
-            if not url.query and prev.url.query:
-                url = url.copy_with(query=prev.url.query)
+            url = _redirect_url(prev.url, location)
             # Do not forward headers or bodies. Credentials are reattached by origin at send.
             redirect = self._client.build_request("GET", url)
             dest = canonical_target(redirect)
@@ -514,7 +668,12 @@ class HttpGateway:
         if status == 404:
             raise NotFound(f"not found: {where}", status_code=404)
         if status in _TRANSIENT_STATUS:
-            raise _Transient(f"HTTP {status}: {where}", status_code=status)
+            wait = (
+                self._retry_after(response, status, where, charges, deadline)
+                if status == 503
+                else None
+            )
+            raise _Transient(f"HTTP {status}: {where}", status_code=status, wait_seconds=wait)
         if status == 429:
             self._raise_for_429(response, where, charges, deadline)
         if status in (401, 403):
@@ -523,6 +682,32 @@ class HttpGateway:
                 status_code=status,
             )
         raise SourceError(f"HTTP {status}: {where}", status_code=status)
+
+    def _retry_after(
+        self,
+        response: httpx.Response,
+        status: int,
+        where: str,
+        charges: list[Charge],
+        deadline: WaitDeadline | None,
+    ) -> float | None:
+        """Seconds a 503 asks us to wait (``Retry-After`` only); too long a wait is a stop."""
+        now = self._clock()
+        seconds, until = parse_wait_seconds(response, now)
+        if seconds is None or "retry-after" not in response.headers:
+            return None
+        for charge in charges:  # every process sharing the budget file waits too
+            self.budget.set_cooldown(charge.bucket, now + seconds)
+        limit = deadline.remaining if deadline is not None else self._ingest_max_retry_after
+        if seconds > limit:
+            raise BudgetExhausted(
+                f"HTTP {status}, server asks to wait {seconds:.0f}s: {where}",
+                retry_after=seconds,
+                wait_until=until,
+                window="server",
+                status_code=status,
+            )
+        return seconds
 
     def _raise_for_429(
         self,
@@ -535,9 +720,14 @@ class HttpGateway:
         seconds, until = parse_wait_seconds(response, now)
         if seconds is None:
             # Persist a short fallback cooldown without inventing a server-supplied `until`.
-            seconds = 5.0
-        if charges:  # only CourtListener has budget charges in Step 2
-            for bucket in _cooldown_buckets(response):
+            # govinfo (api.data.gov) limits are hourly, so a longer pause is the polite default.
+            seconds = 5.0 if any(c.bucket in (CL_API, CL_LOOKUP) for c in charges) else 60.0
+        if charges:
+            if any(c.bucket in (CL_API, CL_LOOKUP) for c in charges):
+                buckets = _cooldown_buckets(response)
+            else:
+                buckets = tuple(c.bucket for c in charges)
+            for bucket in buckets:
                 self.budget.set_cooldown(bucket, now + seconds)
         limit = deadline.remaining if deadline is not None else self._ingest_max_retry_after
         if seconds > limit:

@@ -270,3 +270,33 @@ class CitationLookupResponse(_DTO):
     @property
     def complete(self) -> bool:
         return not self.unchecked_keys
+
+
+class UscSection(_DTO):
+    """One section of the United States Code as published by govinfo (federal, Step 3).
+
+    ``text`` is the statutory body only (plain text, one line per paragraph/heading); the Law
+    Revision Counsel's editorial notes live in ``notes``. Currency: ``edition_year`` is the
+    published edition, ``current_through`` is the date through which that edition reflects enacted
+    law (the ``currentthrough`` marker govinfo embeds), and ``last_modified`` is the server's
+    ``Last-Modified`` for the document. ``current_through`` is ``None`` when govinfo did not say.
+    ``text`` is empty only when ``disposition`` is set (a repealed/omitted section).
+    """
+
+    title: int
+    section: str
+    heading: str
+    text: str
+    # "repealed", "omitted", ... when the section is published as a heading only; else None.
+    disposition: str | None = None
+    source_credit: str | None = None
+    notes: str | None = None
+    edition_year: int
+    current_through: date | None = None
+    last_modified: datetime | None = None
+    source_url: str
+    retrieved_at: datetime  # when the body was fetched (the cache entry's time on a cache hit)
+
+    @property
+    def citation(self) -> str:
+        return f"{self.title} U.S.C. § {self.section}"

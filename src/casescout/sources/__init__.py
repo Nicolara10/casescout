@@ -7,11 +7,15 @@ from casescout.sources.courtlistener import CourtListenerClient
 from casescout.sources.errors import (
     BudgetExhausted,
     DisallowedRequest,
+    DiscoveryInconclusive,
+    InvalidApiKeyError,
     InvalidTokenError,
+    MissingApiKeyError,
     MissingTokenError,
     NotFound,
     SourceError,
 )
+from casescout.sources.govinfo import GovinfoClient
 from casescout.sources.http import HttpGateway
 from casescout.sources.remote_query import (
     IngestCapability,
@@ -27,11 +31,15 @@ __all__ = [
     "BudgetLimits",
     "CourtListenerClient",
     "DisallowedRequest",
+    "DiscoveryInconclusive",
+    "GovinfoClient",
     "HttpCache",
     "HttpGateway",
     "IngestCapability",
+    "InvalidApiKeyError",
     "InvalidRemoteQuery",
     "InvalidTokenError",
+    "MissingApiKeyError",
     "MissingTokenError",
     "NotFound",
     "Priority",

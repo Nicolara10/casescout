@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     cl_lookup_per_minute: int = Field(60, ge=1)
     cl_query_max_wait: float = Field(15.0, ge=0)  # total wait allowed per query-time call
 
+    # govinfo budget. api.govinfo.gov (api.data.gov key): hourly ceiling, 1000 default and up to
+    # 36000 for a registered key. www.govinfo.gov (link service, keyless): polite per-minute cap.
+    govinfo_per_hour: int = Field(1000, ge=1, le=36000)
+    govinfo_www_per_minute: int = Field(60, ge=1)
+
     # Response size limits (uncompressed bytes) and cache quota.
     http_max_response_bytes: int = Field(1_000_000, ge=1)
     http_max_opinion_bytes: int = Field(5_000_000, ge=1)

@@ -314,17 +314,19 @@ fragment, and no duplicate or empty query parameter names.
 | `www.courtlistener.com` | GET | `/api/rest/v4/search/`, `/api/rest/v4/opinions-cited/`, `/api/rest/v4/courts/` | collections |
 | `www.courtlistener.com` | GET | `/api/rest/v4/opinions/{id}/`, `/api/rest/v4/clusters/{id}/`, `/api/rest/v4/courts/{court}/` | details |
 | `www.courtlistener.com` | POST | `/api/rest/v4/citation-lookup/` | verification (read-only) |
-| `api.govinfo.gov` | GET | `/packages/{name}`, `/packages/{name}/{format}`, `/packages/{name}/granules`, `/packages/{name}/granules/{name}`, `/packages/{name}/granules/{name}/{format}` | statute metadata and text |
-| `api.govinfo.gov` | POST | `/search` | discovery (read-only) |
-| `www.govinfo.gov` | GET | `/link/uscode/{title}/{section}` (optional trailing slash) | link service |
-| `www.govinfo.gov` | GET | `/content/pkg/USCODE-{year}-title{title}/{file-format}/{name}` | statute text |
+| `api.govinfo.gov` | GET | `/packages/{name}/{format}`, `/packages/{name}/granules/{name}/{summary\|htm}` | edition probe, granule summary and HTML (fallback; no query params) |
+| `api.govinfo.gov` | POST | `/search` | discovery (read-only; JSON body, no query params) |
+| `www.govinfo.gov` | GET | `/link/uscode/{title}/{section}` (optional trailing slash; `link-type`, `year` params only) | link service (primary path, keyless) |
+| `www.govinfo.gov` | GET | `/content/pkg/USCODE-{year}-title{title}/html/{name}.htm` (no query params) | statute text |
 
 Path placeholders are restricted: `id` is 1–12 digits, `court` matches `[a-z0-9]{2,20}`, and
 `name` matches `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. `title` is 1–3 digits, `year` is four digits,
-and `section` matches `[0-9A-Za-z.-]{1,32}`. `format` is `summary`, `htm`, `xml`, or `mods`;
-`file-format` is `html`, `xml`, or `pdf`.
+and `section` matches `[0-9A-Za-z.-]{1,32}`. `format` is `summary`, `htm`, or `mods` (govinfo has
+no XML rendition for USCODE, and `/collections` is not used). The govinfo API key travels in the
+`X-Api-Key` header, attached only to `https://api.govinfo.gov`, never in a URL, cache key, or log.
 
-Redirects are followed only for same-origin CourtListener GETs that match the same route rule
+The one govinfo redirect allowed is link service to the HTML content of the same title (no query).
+Redirects are otherwise followed only for same-origin CourtListener GETs that match the same route rule
 and preserve query parameters, such as a merged-cluster 301 to the canonical cluster. POSTs
 are never redirected. CourtListener pagination `next` URLs must keep the original origin and
 endpoint and may change only `cursor` or `page`.
@@ -340,7 +342,7 @@ Anthropic SDK (the H7 recipient) and the one-time Hugging Face model download at
 
 | Concern | Design |
 | --- | --- |
-| `ApiBudget` | Sliding window persisted in SQLite, shared by ingest and the API. `cl_per_minute=5`, `cl_per_hour=50`, `cl_per_day=125`, `cl_query_reserve=25` (ingest stops at 100/day). Citation Lookup has its own bucket. Ingest waits on the minute/hour windows. Query-time calls wait ≤ 15 s, then raise `BudgetExhausted`, which becomes a notice |
+| `ApiBudget` | Sliding window persisted in SQLite, shared by ingest and the API. `cl_per_minute=5`, `cl_per_hour=50`, `cl_per_day=125`, `cl_query_reserve=25` (ingest stops at 100/day). Citation Lookup has its own bucket. govinfo: `govinfo_api` (api.govinfo.gov, `govinfo_per_hour=1000`, up to 36000) and a light `govinfo_www` (keyless link/content hops, 60/min). A 429 or 503 `Retry-After` is honored Ingest waits on the minute/hour windows. Query-time calls wait ≤ 15 s, then raise `BudgetExhausted`, which becomes a notice |
 | Retries (tenacity) | ≤ 4 attempts, exponential backoff + jitter, on timeouts, connection errors, and 502/503/504. A 429 honors `Retry-After` and counts against the budget. Other 4xx are not retried. The Thursday maintenance window (21:00–23:59 PT) is served from the cache or degrades |
 | Errors | `SourceError`, `DisallowedRequest`, `BudgetExhausted`, `NotFound`, `LLMOutputError`, `FilterViolation`, mapped to problem JSON. Partial results are preferred over failure |
 | Logging | Stdlib JSON, a `request_id` contextvar, and a `StepEvent` per step (duration, counts, budget). User text is logged only as length + hash. Secrets are never logged. `GET /health` reports corpus size, `corpus_as_of`, and remaining budget |
@@ -501,5 +503,5 @@ CI runs `-m "not ml and not live"`. It never hits real APIs or downloads models.
 | 19 Docs + demo | README, `docs/` | Disclaimer, egress disclosure, ingest walkthrough |
 
 **New settings** (added by the step that needs them): `CASESCOUT_CL_PER_{MINUTE,HOUR,DAY}`,
-`CASESCOUT_CL_QUERY_RESERVE`, `CASESCOUT_REMOTE_SEARCH_ENABLED=false`,
+`CASESCOUT_CL_QUERY_RESERVE`, `CASESCOUT_GOVINFO_PER_HOUR`, `CASESCOUT_GOVINFO_WWW_PER_MINUTE`, `CASESCOUT_REMOTE_SEARCH_ENABLED=false`,
 `CASESCOUT_MAX_ITERATIONS`, `CASESCOUT_REQUEST_*_BUDGET`, `CASESCOUT_ENABLE_COMPARE=false`.

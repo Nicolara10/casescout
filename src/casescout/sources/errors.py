@@ -8,6 +8,11 @@ from datetime import datetime
 class SourceError(Exception):
     """Base class for every failure raised by ``casescout.sources``."""
 
+    # Which request failed (set by the gateway for HTTP failures): the *final* hop, so a redirect
+    # chain's destination is distinguishable from its first request.
+    hop_host: str | None = None
+    hop_path: str | None = None
+
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -19,6 +24,18 @@ class DisallowedRequest(SourceError):
 
 class MissingTokenError(SourceError):
     """A CourtListener call was attempted without ``COURTLISTENER_API_TOKEN``."""
+
+
+class MissingApiKeyError(SourceError):
+    """A govinfo API call (the fallback path) was attempted without ``GOVINFO_API_KEY``."""
+
+
+class InvalidApiKeyError(SourceError):
+    """The configured govinfo key is not shaped like an api.data.gov key. Never includes the value."""
+
+
+class DiscoveryInconclusive(SourceError):
+    """A lookup could not be completed, so absence is *not* established (degrade, do not say 404)."""
 
 
 class InvalidTokenError(SourceError):

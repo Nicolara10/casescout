@@ -1,4 +1,4 @@
-"""Build a ``CourtListenerClient`` from settings-shaped values.
+"""Build a ``CourtListenerClient`` or ``GovinfoClient`` from settings-shaped values.
 
 ``sources`` must not import ``casescout.config`` (§3), so composition roots pass their ``Settings``
 object; it is accepted structurally via ``CourtListenerSettings``. The priority is fixed here, once,
@@ -17,6 +17,7 @@ from casescout.sources.budget import ApiBudget, BudgetLimits, Priority
 from casescout.sources.cache import HttpCache
 from casescout.sources.courtlistener import CourtListenerClient
 from casescout.sources.fsutil import secure_dir
+from casescout.sources.govinfo import GovinfoClient
 
 
 class CourtListenerSettings(Protocol):
@@ -28,8 +29,26 @@ class CourtListenerSettings(Protocol):
     cl_query_reserve: int
     cl_lookup_per_minute: int
     cl_query_max_wait: float
+    govinfo_per_hour: int
+    govinfo_www_per_minute: int
     http_cache_max_bytes: int
     http_max_response_bytes: int
+    http_max_opinion_bytes: int
+
+    @property
+    def http_cache_file(self) -> Path: ...
+
+    @property
+    def api_budget_file(self) -> Path: ...
+
+
+class GovinfoSettings(Protocol):
+    govinfo_api_key: SecretStr | None
+    data_dir: Path
+    govinfo_per_hour: int
+    govinfo_www_per_minute: int
+    cl_query_max_wait: float
+    http_cache_max_bytes: int
     http_max_opinion_bytes: int
 
     @property
@@ -47,6 +66,8 @@ def budget_limits_from(settings: CourtListenerSettings) -> BudgetLimits:
         query_reserve=settings.cl_query_reserve,
         lookup_per_minute=settings.cl_lookup_per_minute,
         query_max_wait=settings.cl_query_max_wait,
+        govinfo_per_hour=settings.govinfo_per_hour,
+        govinfo_www_per_minute=settings.govinfo_www_per_minute,
     )
 
 
@@ -66,4 +87,28 @@ def build_courtlistener_client(
         transport=transport,
         max_response_bytes=settings.http_max_response_bytes,
         max_opinion_bytes=settings.http_max_opinion_bytes,
+    )
+
+
+def build_govinfo_client(
+    settings: GovinfoSettings,
+    *,
+    priority: Priority | str,
+    transport: httpx.BaseTransport | None = None,
+) -> GovinfoClient:
+    """The budget file is shared with the CourtListener client; only the govinfo buckets differ."""
+    priority = Priority(priority)
+    secure_dir(settings.data_dir, tighten_existing=True)
+    limits = BudgetLimits(
+        govinfo_per_hour=settings.govinfo_per_hour,
+        govinfo_www_per_minute=settings.govinfo_www_per_minute,
+        query_max_wait=settings.cl_query_max_wait,
+    )
+    return GovinfoClient.create(
+        api_key=settings.govinfo_api_key,
+        cache=HttpCache(settings.http_cache_file, max_bytes=settings.http_cache_max_bytes),
+        budget=ApiBudget(settings.api_budget_file, limits),
+        priority=priority,
+        transport=transport,
+        max_response_bytes=settings.http_max_opinion_bytes,
     )

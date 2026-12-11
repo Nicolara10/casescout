@@ -14,6 +14,10 @@ Design notes
   ``per_day - query_reserve``. ``cl_citation_lookup`` bucket: 60/min counted in citations. Callers
   derive the charges from the operation (the gateway does); this module only validates them
   (positive integer cost, cost not above the window limit, positive limits).
+* ``govinfo_api`` bucket: api.govinfo.gov calls (search, package/granule summaries, ``/htm``) count
+  against an hourly ceiling (default 1000; api.data.gov allows up to 36000). ``govinfo_www`` bucket:
+  the keyless link-service and content hops on www.govinfo.gov are not metered upstream, so this is
+  only a polite per-minute ceiling (default 60). Neither bucket has a day window or ingest reserve.
 * Server cooldowns (429 ``Retry-After`` / ``wait_until``) are persisted per bucket in
   ``api_cooldown`` so every process honors them.
 * Ingest waits on the minute/hour windows but stops (``BudgetExhausted``) on the day window.
@@ -39,6 +43,8 @@ logger = logging.getLogger("casescout.sources.budget")
 
 CL_API = "cl_api"
 CL_LOOKUP = "cl_citation_lookup"
+GOVINFO_API = "govinfo_api"  # api.govinfo.gov (api.data.gov key): hourly ceiling
+GOVINFO_WWW = "govinfo_www"  # www.govinfo.gov link/content: unmetered upstream, kept polite
 
 _DAY = 86400.0
 
@@ -71,9 +77,18 @@ class BudgetLimits:
     lookup_per_minute: int = 60
     query_max_wait: float = 15.0
     ingest_max_cooldown_wait: float = 900.0
+    govinfo_per_hour: int = 1000
+    govinfo_www_per_minute: int = 60
 
     def __post_init__(self) -> None:
-        for name in ("per_minute", "per_hour", "per_day", "lookup_per_minute"):
+        for name in (
+            "per_minute",
+            "per_hour",
+            "per_day",
+            "lookup_per_minute",
+            "govinfo_per_hour",
+            "govinfo_www_per_minute",
+        ):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be >= 1")
         if not 0 <= self.query_reserve < self.per_day:
@@ -144,6 +159,10 @@ class ApiBudget:
         lim = self.limits
         if bucket == CL_LOOKUP:
             return [("minute", 60.0, lim.lookup_per_minute)]
+        if bucket == GOVINFO_API:
+            return [("hour", 3600.0, lim.govinfo_per_hour)]
+        if bucket == GOVINFO_WWW:
+            return [("minute", 60.0, lim.govinfo_www_per_minute)]
         if bucket == CL_API:
             day = lim.per_day - (lim.query_reserve if priority is Priority.INGEST else 0)
             return [
@@ -304,6 +323,8 @@ class ApiBudget:
 __all__ = [
     "CL_API",
     "CL_LOOKUP",
+    "GOVINFO_API",
+    "GOVINFO_WWW",
     "ApiBudget",
     "BudgetLimits",
     "Charge",
