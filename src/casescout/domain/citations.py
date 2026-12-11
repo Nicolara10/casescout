@@ -41,7 +41,7 @@ _DIGITS = re.compile(r"[0-9]{1,5}")
 class CitationKey(BaseModel):
     """``volume reporter page`` taken from stored opinions, never from user text."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     volume: str
     reporter: str

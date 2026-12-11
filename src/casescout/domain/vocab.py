@@ -8,12 +8,15 @@ from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
 TermId = str
 
-_TERM_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Public so schema fields (``domain.issues``) validate TermIds with the same rule as the loader.
+TERM_ID_PATTERN: Final = r"[a-z][a-z0-9_]{0,63}"
+_TERM_ID = re.compile(TERM_ID_PATTERN)
 # Quoted-phrase safe: no quotes, parentheses, colons, or query operators.
 _PHRASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,'/&-]{0,79}")
 

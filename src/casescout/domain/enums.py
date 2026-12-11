@@ -1,0 +1,122 @@
+"""Closed vocabularies shared across the pipeline (ARCHITECTURE §4, §12).
+
+Every enumerated field in the domain models is a ``StrEnum``, so values serialize as plain strings
+and compare equal to their string form.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class CourtSystem(StrEnum):
+    FEDERAL = "FEDERAL"
+    FLORIDA = "FLORIDA"
+
+
+class CourtLevel(StrEnum):
+    SUPREME = "SUPREME"
+    APPELLATE = "APPELLATE"
+    TRIAL = "TRIAL"
+
+
+class CitationStatus(StrEnum):
+    """Outcome of checking a reporter citation (§6.2, §8.2)."""
+
+    VERIFIED_LOCAL = "VERIFIED_LOCAL"  # resolved against the local store
+    VERIFIED_LOOKUP = "VERIFIED_LOOKUP"  # Citation Lookup 200 resolving to one cluster
+    AMBIGUOUS = "AMBIGUOUS"  # Citation Lookup 300
+    NOT_FOUND = "NOT_FOUND"  # Citation Lookup 404
+    UNCHECKED = "UNCHECKED"  # not checked, or lookup 400/429
+
+
+class LawType(StrEnum):
+    FEDERAL = "FEDERAL"
+    FLORIDA = "FLORIDA"
+    MIXED = "MIXED"
+    UNKNOWN = "UNKNOWN"
+
+
+class UserSide(StrEnum):
+    """Which party the user's attorney represents, by procedural posture."""
+
+    PLAINTIFF = "PLAINTIFF"
+    DEFENDANT = "DEFENDANT"
+    APPELLANT = "APPELLANT"
+    APPELLEE = "APPELLEE"
+    MOVANT = "MOVANT"
+    RESPONDENT = "RESPONDENT"
+    OTHER = "OTHER"
+
+
+class Stance(StrEnum):
+    SUPPORTS_USER = "SUPPORTS_USER"
+    SUPPORTS_OPPONENT = "SUPPORTS_OPPONENT"
+    NEUTRAL = "NEUTRAL"
+
+
+class BindingStatus(StrEnum):
+    BINDING = "BINDING"
+    PRESUMPTIVELY_FOLLOWED = "PRESUMPTIVELY_FOLLOWED"
+    PERSUASIVE = "PERSUASIVE"
+    UNDETERMINED = "UNDETERMINED"
+
+
+class GoodLawStatus(StrEnum):
+    """Heuristic caution signal; deliberately has no "good law" member (§12.3)."""
+
+    NO_NEGATIVE_SIGNAL_FOUND = "NO_NEGATIVE_SIGNAL_FOUND"
+    POSSIBLE_NEGATIVE_TREATMENT = "POSSIBLE_NEGATIVE_TREATMENT"
+    UNKNOWN = "UNKNOWN"
+
+
+class PrecedentialStatus(StrEnum):
+    """CourtListener cluster ``precedential_status`` values; §12.2 binding depends on it."""
+
+    PUBLISHED = "Published"
+    UNPUBLISHED = "Unpublished"
+    ERRATA = "Errata"
+    SEPARATE = "Separate"
+    IN_CHAMBERS = "In-chambers"
+    RELATING_TO = "Relating-to"
+    UNKNOWN = "Unknown"
+
+
+class ScoreComponent(StrEnum):
+    """Closed set of keys for ``RankedCase.score_breakdown`` (§12.1); no free-form keys."""
+
+    RELEVANCE = "relevance"
+    AUTHORITY = "authority"
+    CAUTION = "caution"
+    CITE_BOOST = "cite_boost"
+    RRF = "rrf"
+
+
+class BasisCode(StrEnum):
+    """Why a binding status was assigned (§12.2); rendered by templates, never free text.
+
+    Starter set covering the §12.2 tables. Step 11 extends it.
+    """
+
+    SAME_SYSTEM_SUPREME_COURT = "SAME_SYSTEM_SUPREME_COURT"  # e.g. `fla` for a Florida forum
+    OWN_DISTRICT_DCA = "OWN_DISTRICT_DCA"  # trial court follows its own DCA
+    OTHER_OR_UNKNOWN_DISTRICT_DCA = "OTHER_OR_UNKNOWN_DISTRICT_DCA"  # Pardo, conflict unchecked
+    SISTER_DCA = "SISTER_DCA"  # DCAs are not bound by each other
+    SCOTUS_FEDERAL_QUESTION = "SCOTUS_FEDERAL_QUESTION"
+    CIRCUIT_PRIOR_PANEL = "CIRCUIT_PRIOR_PANEL"  # published 11th Cir. (or pre-split 5th Cir.)
+    ERIE_STATE_AUTHORITY = "ERIE_STATE_AUTHORITY"  # federal court applying Florida law
+    NOT_BINDING_COURT = "NOT_BINDING_COURT"  # court has no binding force on the forum
+    NON_PRECEDENTIAL = "NON_PRECEDENTIAL"  # unpublished; persuasive at most
+    INSUFFICIENT_INPUT = "INSUFFICIENT_INPUT"  # forum, district, or law type unknown
+
+
+class ConditionCode(StrEnum):
+    """Caveats attached to a binding status (§12.2); rendered by templates.
+
+    Starter set. Step 11 extends it.
+    """
+
+    SUBJECT_TO_SCOTUS = "SUBJECT_TO_SCOTUS"  # subject to controlling U.S. Supreme Court authority
+    INTER_DISTRICT_CONFLICT_UNCHECKED = "INTER_DISTRICT_CONFLICT_UNCHECKED"  # Pardo
+    ABSENT_INTERVENING_STATE_AUTHORITY = "ABSENT_INTERVENING_STATE_AUTHORITY"  # Erie, 11th Cir.
+    ABSENT_CONTRARY_STATE_HIGH_COURT_INDICATION = "ABSENT_CONTRARY_STATE_HIGH_COURT_INDICATION"
