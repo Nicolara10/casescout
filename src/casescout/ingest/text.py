@@ -1,71 +1,19 @@
 """Opinion HTML to normalized text (ARCHITECTURE §8.3 step 1).
 
-``normalize_text`` is THE normalization: NFKC, straight quotes and dashes, soft hyphens and other
-invisible format characters removed, whitespace collapsed. The quote verifier (Step 10) runs a
-candidate quote through the same function before matching, so it must stay deterministic and
-idempotent: ``normalize_text(normalize_text(x)) == normalize_text(x)``.
-
-Whitespace rule: runs of spaces/tabs/newlines inside a paragraph collapse to one space; a blank
-line (or a block element boundary in the HTML) is a paragraph break, kept as exactly ``"\\n\\n"``.
-Chunking and writing attribution need those breaks.
+``normalize_text`` is THE normalization, now defined once in ``casescout.domain.normalize``
+(``normalize_opinion_text``) and re-exported here under its original name so the quote verifier
+(``analysis.quotes``) and ingest run the very same function.
 """
 
 from __future__ import annotations
 
 import re
-import unicodedata
 from html.parser import HTMLParser
 from typing import Final
 
-_QUOTES: Final = str.maketrans(
-    {
-        "‘": "'",
-        "’": "'",
-        "‚": "'",
-        "‛": "'",
-        "′": "'",
-        "ʼ": "'",
-        "“": '"',
-        "”": '"',
-        "„": '"',
-        "‟": '"',
-        "″": '"',
-        "«": '"',
-        "»": '"',
-        "‐": "-",  # hyphen
-        "‑": "-",  # non-breaking hyphen
-        "‒": "-",  # figure dash
-        "–": "-",  # en dash
-        "—": "-",  # em dash
-        "―": "-",  # horizontal bar
-        "−": "-",  # minus sign
-    }
-)
-_LINE_BREAKS = re.compile(r"\r\n|[\r  \x0b\x0c\x85]")
+from casescout.domain.normalize import normalize_opinion_text
 
-
-def normalize_text(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).translate(_QUOTES)
-    text = _LINE_BREAKS.sub("\n", text)
-    # Drop format characters (soft hyphen, zero-width, bidi marks) and non-newline controls.
-    text = "".join(
-        ch
-        for ch in text
-        if ch == "\n" or ch.isspace() or unicodedata.category(ch) not in ("Cf", "Cc", "Cs")
-    )
-    paragraphs: list[str] = []
-    current: list[str] = []
-    for line in text.split("\n"):
-        words = line.split()  # splits on every kind of whitespace
-        if words:
-            current.append(" ".join(words))
-        elif current:
-            paragraphs.append(" ".join(current))
-            current = []
-    if current:
-        paragraphs.append(" ".join(current))
-    return "\n\n".join(paragraphs)
-
+normalize_text = normalize_opinion_text
 
 _BLOCK_TAGS: Final = frozenset(
     [

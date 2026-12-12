@@ -1,8 +1,8 @@
-"""Architecture test for ``llm`` and ``analysis.{issues,prompts}`` (ARCHITECTURE §3).
+"""Architecture test for ``llm`` and ``analysis.{issues,prompts,quotes,stance}`` (ARCHITECTURE §3).
 
 * ``llm`` imports only ``casescout.llm``/``casescout.domain``, stdlib, pydantic, and ``anthropic``
   (lazily, inside a function; never at module top level).
-* ``analysis`` modules built so far (``issues``, ``prompts``) import only ``casescout.llm``,
+* ``analysis`` modules built so far (``issues``, ``prompts``, ``quotes``, ``stance``) import only ``casescout.llm``,
   ``casescout.domain``, ``casescout.analysis``, stdlib, and pydantic. Neither package imports
   ``config`` (the composition root passes values in) or any I/O package.
 """
@@ -47,7 +47,7 @@ def _violations(
 
 def test_files_are_discovered():
     assert {"base.py", "anthropic_provider.py", "fake.py"} <= {p.name for p in LLM_FILES}
-    assert {"issues.py", "prompts.py"} <= {p.name for p in ANALYSIS_FILES}
+    assert {"issues.py", "prompts.py", "quotes.py", "stance.py"} <= {p.name for p in ANALYSIS_FILES}
 
 
 @pytest.mark.parametrize("path", LLM_FILES, ids=_rel)
@@ -59,10 +59,34 @@ def test_llm_imports_domain_only_and_anthropic_lazily(path):
 
 
 @pytest.mark.parametrize(
-    "path", [p for p in ANALYSIS_FILES if p.name in {"issues.py", "prompts.py"}], ids=_rel
+    "path",
+    [p for p in ANALYSIS_FILES if p.name in {"issues.py", "prompts.py", "quotes.py", "stance.py"}],
+    ids=_rel,
 )
 def test_analysis_issues_imports_llm_and_domain_only(path):
     assert _violations(path.read_text(), _package(path), {"domain", "llm", "analysis"}) == []
+
+
+def test_quotes_is_pure_and_stance_has_no_store_sources_ingest():
+    quotes = _imported_modules(
+        (SRC / "casescout/analysis/quotes.py").read_text(), ("casescout", "analysis")
+    )
+    assert not any(m.startswith("casescout.llm") for m in quotes)  # verifier is pure: domain only
+    for name in ("quotes", "stance"):
+        mods = _imported_modules(
+            (SRC / f"casescout/analysis/{name}.py").read_text(), ("casescout", "analysis")
+        )
+        for forbidden in ("store", "sources", "ingest", "config", "retrieval", "graph", "agent"):
+            assert not any(m.startswith(f"casescout.{forbidden}") for m in mods), (name, forbidden)
+
+
+def test_shared_normalization_lives_in_domain_and_is_import_clean():
+    path = SRC / "casescout/domain/normalize.py"
+    assert path.exists()
+    mods = _imported_modules(path.read_text(), ("casescout", "domain"))
+    assert not any(
+        m.startswith("casescout.") and not m.startswith("casescout.domain") for m in mods
+    )
 
 
 def test_no_config_import_in_llm_or_analysis():
