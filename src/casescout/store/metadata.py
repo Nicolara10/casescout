@@ -1,0 +1,611 @@
+"""SQLite + FTS5 metadata store (ARCHITECTURE §5).
+
+One connection per ``MetadataStore`` (not shared across threads; open one per thread or process).
+WAL lets a reader (the API) run while ingest writes. Upserts use ``ON CONFLICT DO UPDATE``, never
+``INSERT OR REPLACE``, because a replace would cascade-delete a case's opinions and chunks.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from casescout.domain import (
+    Case,
+    Chunk,
+    Citation,
+    CitationStatus,
+    CourtInfo,
+    Opinion,
+    PrecedentialStatus,
+    Span,
+    get_courts,
+)
+from casescout.store._fs import chmod_siblings, connect_private
+from casescout.store.schema import LATEST_VERSION, MIGRATIONS
+from casescout.store.vectors import where_conditions
+
+MAX_QUEUE_ATTEMPTS = 3
+MAX_FTS_TERMS = 32
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+# The vector-store filter fields (``vectors.FILTER_FIELDS``) as SQL over chunks c, cases k,
+# courts ct, opinions o. ``date_filed`` is the int YYYYMMDD the vector metadata uses.
+_SQL_COLUMNS: dict[str, str] = {
+    "cluster_id": "c.cluster_id",
+    "opinion_id": "c.opinion_id",
+    "court_id": "k.court_id",
+    "system": "ct.system",
+    "level": "ct.level",
+    "date_filed": "CAST(REPLACE(k.date_filed, '-', '') AS INTEGER)",
+    "precedential": "k.precedential_status",
+    "opinion_type": "o.type",
+    "fl_district": "COALESCE(k.fl_district, 0)",
+    "attributable": "c.attributable",
+}
+_SQL_OPERATORS = {"$eq": "=", "$ne": "!=", "$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
+
+QUEUE_PENDING = "pending"
+QUEUE_DONE = "done"
+QUEUE_ERROR = "error"
+QUEUE_SKIPPED = "skipped"
+
+
+class StoreError(RuntimeError):
+    """The metadata store cannot be used (missing FTS5, a newer schema than this code, ...)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FtsHit:
+    """One lexical hit. ``score`` is ``-bm25`` (higher is better); hits are best-first."""
+
+    chunk_id: str
+    opinion_id: int
+    cluster_id: int
+    score: float
+
+
+@dataclass(frozen=True, slots=True)
+class QueueItem:
+    cluster_id: int
+    status: str
+    payload: str
+    seed_key: str
+    embedder: str | None
+    attempts: int
+    last_error: str | None
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def fts_query(text: str) -> str | None:
+    """Turn free text into a safe FTS5 ``MATCH`` expression: quoted terms joined by OR.
+
+    Quoting stops FTS5 operators and punctuation in the input from being parsed as syntax. OR
+    keeps recall high; bm25 ranks the chunks that match more (and rarer) terms first.
+    """
+    seen: dict[str, None] = {}
+    for word in _WORD.findall(text.lower()):
+        seen.setdefault(word, None)
+        if len(seen) >= MAX_FTS_TERMS:
+            break
+    if not seen:
+        return None
+    return " OR ".join(f'"{word}"' for word in seen)
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Split a SQL script into complete statements (understands CREATE TRIGGER ... END;)."""
+    buf = ""
+    for line in script.splitlines(keepends=True):
+        stripped = line.strip()
+        if not buf and (not stripped or stripped.startswith("--")):
+            continue
+        buf += line
+        if sqlite3.complete_statement(buf):
+            yield buf.strip()
+            buf = ""
+    if buf.strip():
+        raise StoreError("migration script ends in an incomplete statement")
+
+
+class MetadataStore:
+    def __init__(self, path: Path | str, *, timeout: float = 30.0) -> None:
+        self.path = Path(path)
+        self._conn = connect_private(self.path, timeout=timeout)
+        self._conn.row_factory = sqlite3.Row
+        self._depth = 0
+        try:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.execute("PRAGMA synchronous = NORMAL")
+            self._require_fts5()
+            self._migrate()
+            self.upsert_courts(get_courts().values())
+        except BaseException:
+            self._conn.close()
+            raise
+        chmod_siblings(self.path)
+
+    # -- lifecycle -------------------------------------------------------------------------
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> MetadataStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _require_fts5(self) -> None:
+        try:
+            self._conn.execute("CREATE VIRTUAL TABLE temp.__fts5_probe USING fts5(x)")
+            self._conn.execute("DROP TABLE temp.__fts5_probe")
+        except sqlite3.Error as exc:
+            raise StoreError(
+                f"this Python's SQLite ({sqlite3.sqlite_version}) lacks the FTS5 extension, which "
+                "CaseScout needs for lexical search; use a Python build with FTS5 enabled"
+            ) from exc
+
+    @property
+    def schema_version(self) -> int:
+        row = self._conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
+        return int(row[0] or 0)
+
+    def _migrate(self) -> None:
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_version ("
+            "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        for version, script in MIGRATIONS:
+            # Re-read inside the write lock so two processes cannot both apply a migration.
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if self.schema_version >= version:
+                    self._conn.execute("COMMIT")
+                    continue
+                for statement in _statements(script):
+                    self._conn.execute(statement)
+                self._conn.execute(
+                    "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
+                    (version, _now()),
+                )
+                self._conn.execute("COMMIT")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
+        if self.schema_version > LATEST_VERSION:
+            raise StoreError(
+                f"database schema v{self.schema_version} is newer than this code (v{LATEST_VERSION})"
+            )
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """All-or-nothing group of writes. Re-entrant: inner blocks join the outer one."""
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        self._depth = 1
+        try:
+            yield
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        else:
+            self._conn.execute("COMMIT")
+        finally:
+            self._depth = 0
+
+    # -- courts ----------------------------------------------------------------------------
+
+    def upsert_courts(self, courts: Iterable[CourtInfo]) -> None:
+        with self.transaction():
+            for court in courts:
+                self._conn.execute(
+                    "INSERT INTO courts(id, name, system, level, filed_before) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                    "name=excluded.name, system=excluded.system, level=excluded.level, "
+                    "filed_before=excluded.filed_before",
+                    (
+                        court.id,
+                        court.name,
+                        court.system.value,
+                        court.level.value,
+                        court.filed_before.isoformat() if court.filed_before else None,
+                    ),
+                )
+
+    def court_ids(self) -> list[str]:
+        return [r[0] for r in self._conn.execute("SELECT id FROM courts ORDER BY id")]
+
+    # -- cases -----------------------------------------------------------------------------
+
+    def upsert_case(self, case: Case) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "INSERT INTO cases(cluster_id, case_name, court_id, date_filed, "
+                "precedential_status, cite_count, fl_district, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(cluster_id) DO UPDATE SET "
+                "case_name=excluded.case_name, court_id=excluded.court_id, "
+                "date_filed=excluded.date_filed, "
+                "precedential_status=excluded.precedential_status, "
+                "cite_count=excluded.cite_count, fl_district=excluded.fl_district, "
+                "fetched_at=excluded.fetched_at",
+                (
+                    case.cluster_id,
+                    case.case_name,
+                    case.court_id,
+                    case.date_filed.isoformat(),
+                    case.precedential_status.value,
+                    case.cite_count,
+                    case.fl_district,
+                    case.fetched_at.isoformat(),
+                ),
+            )
+            self._conn.execute("DELETE FROM citations WHERE cluster_id = ?", (case.cluster_id,))
+            seen: set[tuple[str, str, str]] = set()
+            for ord_, cite in enumerate(case.citations):
+                key = (cite.volume, cite.reporter, cite.page)
+                if key in seen:
+                    continue
+                seen.add(key)
+                self._conn.execute(
+                    "INSERT INTO citations(cluster_id, ord, volume, reporter, page, "
+                    "resolved_cluster_id, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        case.cluster_id,
+                        ord_,
+                        *key,
+                        cite.cluster_id,
+                        cite.status.value,
+                    ),
+                )
+            for opinion_id in case.opinion_ids:
+                self.map_opinion(opinion_id, case.cluster_id)
+
+    def get_case(self, cluster_id: int) -> Case | None:
+        row = self._conn.execute(
+            "SELECT * FROM cases WHERE cluster_id = ?", (cluster_id,)
+        ).fetchone()
+        return self._case_from_row(row) if row else None
+
+    def iter_cases(self) -> Iterator[Case]:
+        rows = self._conn.execute("SELECT * FROM cases ORDER BY cluster_id").fetchall()
+        for row in rows:
+            yield self._case_from_row(row)
+
+    def count_cases(self) -> int:
+        return int(self._conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0])
+
+    def _case_from_row(self, row: sqlite3.Row) -> Case:
+        cid = row["cluster_id"]
+        citations = [
+            Citation(
+                volume=r["volume"],
+                reporter=r["reporter"],
+                page=r["page"],
+                cluster_id=r["resolved_cluster_id"],
+                status=CitationStatus(r["status"]),
+            )
+            for r in self._conn.execute(
+                "SELECT * FROM citations WHERE cluster_id = ? ORDER BY ord", (cid,)
+            )
+        ]
+        opinion_ids = [
+            r[0]
+            for r in self._conn.execute(
+                "SELECT opinion_id FROM opinion_map WHERE cluster_id = ? ORDER BY opinion_id",
+                (cid,),
+            )
+        ]
+        return Case(
+            cluster_id=cid,
+            case_name=row["case_name"],
+            citations=citations,
+            court_id=row["court_id"],
+            date_filed=row["date_filed"],
+            precedential_status=PrecedentialStatus(row["precedential_status"]),
+            cite_count=row["cite_count"],
+            fl_district=row["fl_district"],
+            opinion_ids=opinion_ids,
+            fetched_at=datetime.fromisoformat(row["fetched_at"]),
+        )
+
+    # -- opinion_map -----------------------------------------------------------------------
+
+    def map_opinion(self, opinion_id: int, cluster_id: int) -> None:
+        self._conn.execute(
+            "INSERT INTO opinion_map(opinion_id, cluster_id) VALUES (?, ?) "
+            "ON CONFLICT(opinion_id) DO UPDATE SET cluster_id=excluded.cluster_id",
+            (opinion_id, cluster_id),
+        )
+
+    def cluster_for_opinion(self, opinion_id: int) -> int | None:
+        row = self._conn.execute(
+            "SELECT cluster_id FROM opinion_map WHERE opinion_id = ?", (opinion_id,)
+        ).fetchone()
+        return int(row[0]) if row else None
+
+    # -- opinions --------------------------------------------------------------------------
+
+    def upsert_opinion(self, opinion: Opinion) -> None:
+        spans = json.dumps([[s.char_start, s.char_end] for s in opinion.attributable_spans])
+        digest = hashlib.sha256(opinion.text.encode("utf-8")).hexdigest()
+        with self.transaction():
+            self._conn.execute(
+                "INSERT INTO opinions(opinion_id, cluster_id, type, text, attributable_spans, "
+                "text_sha256) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(opinion_id) DO UPDATE SET "
+                "cluster_id=excluded.cluster_id, type=excluded.type, text=excluded.text, "
+                "attributable_spans=excluded.attributable_spans, "
+                "text_sha256=excluded.text_sha256",
+                (opinion.opinion_id, opinion.cluster_id, opinion.type, opinion.text, spans, digest),
+            )
+            self.map_opinion(opinion.opinion_id, opinion.cluster_id)
+
+    def get_opinion(self, opinion_id: int) -> Opinion | None:
+        row = self._conn.execute(
+            "SELECT * FROM opinions WHERE opinion_id = ?", (opinion_id,)
+        ).fetchone()
+        return self._opinion_from_row(row) if row else None
+
+    def get_opinions_for_cluster(self, cluster_id: int) -> list[Opinion]:
+        rows = self._conn.execute(
+            "SELECT * FROM opinions WHERE cluster_id = ? ORDER BY opinion_id", (cluster_id,)
+        ).fetchall()
+        return [self._opinion_from_row(r) for r in rows]
+
+    @staticmethod
+    def _opinion_from_row(row: sqlite3.Row) -> Opinion:
+        spans = [Span(char_start=a, char_end=b) for a, b in json.loads(row["attributable_spans"])]
+        return Opinion(
+            opinion_id=row["opinion_id"],
+            cluster_id=row["cluster_id"],
+            type=row["type"],
+            text=row["text"],
+            attributable_spans=spans,
+        )
+
+    def prune_opinions(self, cluster_id: int, keep_ids: Iterable[int]) -> int:
+        """Delete this cluster's stored opinions that are not in ``keep_ids``.
+
+        Their chunks go with them (``ON DELETE CASCADE``), and the ``chunks_ad`` trigger removes
+        the FTS5 rows, so a re-ingest that finds fewer writings leaves nothing stale behind.
+        ``opinion_map`` is left alone (it also records opinions we never fetched). Returns the
+        number of opinions removed.
+        """
+        keep = sorted(set(keep_ids))
+        marks = ", ".join("?" for _ in keep)
+        sql = "DELETE FROM opinions WHERE cluster_id = ?"
+        if keep:
+            sql += f" AND opinion_id NOT IN ({marks})"
+        return self._conn.execute(sql, [cluster_id, *keep]).rowcount
+
+    # -- chunks ----------------------------------------------------------------------------
+
+    def upsert_chunks(self, opinion_id: int, chunks: Sequence[Chunk]) -> int:
+        """Replace all chunks of ``opinion_id`` with ``chunks`` (idempotent). Returns the count."""
+        for chunk in chunks:
+            if chunk.opinion_id != opinion_id:
+                raise ValueError("every chunk must belong to the given opinion")
+        with self.transaction():
+            self._conn.execute("DELETE FROM chunks WHERE opinion_id = ?", (opinion_id,))
+            for chunk in chunks:
+                n = int(chunk.chunk_id.split(":", 1)[1])
+                self._conn.execute(
+                    "INSERT INTO chunks(chunk_id, opinion_id, cluster_id, n, text, char_start, "
+                    "char_end, attributable) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        chunk.chunk_id,
+                        chunk.opinion_id,
+                        chunk.cluster_id,
+                        n,
+                        chunk.text,
+                        chunk.char_start,
+                        chunk.char_end,
+                        int(chunk.attributable),
+                    ),
+                )
+        return len(chunks)
+
+    def get_chunk(self, chunk_id: str) -> Chunk | None:
+        row = self._conn.execute("SELECT * FROM chunks WHERE chunk_id = ?", (chunk_id,)).fetchone()
+        return self._chunk_from_row(row) if row else None
+
+    def iter_chunks(
+        self, *, cluster_id: int | None = None, opinion_id: int | None = None
+    ) -> Iterator[Chunk]:
+        sql, args = "SELECT * FROM chunks", []
+        clauses = []
+        if cluster_id is not None:
+            clauses.append("cluster_id = ?")
+            args.append(cluster_id)
+        if opinion_id is not None:
+            clauses.append("opinion_id = ?")
+            args.append(opinion_id)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY opinion_id, n"
+        for row in self._conn.execute(sql, args):
+            yield self._chunk_from_row(row)
+
+    def count_chunks(self) -> int:
+        return int(self._conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
+
+    @staticmethod
+    def _chunk_from_row(row: sqlite3.Row) -> Chunk:
+        return Chunk(
+            chunk_id=row["chunk_id"],
+            opinion_id=row["opinion_id"],
+            cluster_id=row["cluster_id"],
+            text=row["text"],
+            char_start=row["char_start"],
+            char_end=row["char_end"],
+            attributable=bool(row["attributable"]),
+        )
+
+    def search_chunks(
+        self,
+        query: str,
+        *,
+        limit: int = 20,
+        where: Mapping[str, Any] | None = None,
+        court_ids: Sequence[str] | None = None,
+        attributable_only: bool = False,
+    ) -> list[FtsHit]:
+        """FTS5 bm25 search over chunk text, best first.
+
+        ``where`` is the same filter mapping the vector stores take (``FILTER_FIELDS``: system,
+        level, court_id, date_filed range, precedential, opinion_type, fl_district, attributable,
+        ...) and is applied in SQL before ranking and ``LIMIT``, so the lexical and semantic legs
+        obey identical hard filters (§6.1). ``court_ids`` / ``attributable_only`` are shortcuts
+        that are ANDed with it.
+        """
+        match = fts_query(query)
+        conditions = where_conditions(where)  # validate even when the query is empty
+        if court_ids is not None:
+            conditions.append(("court_id", "$in", list(court_ids)))
+        if attributable_only:
+            conditions.append(("attributable", "$eq", True))
+        if match is None or limit < 1:
+            return []
+        clauses, args = ["chunks_fts MATCH ?"], [match]
+        for key, op, value in conditions:
+            column = _SQL_COLUMNS[key]
+            if op == "$in":
+                clauses.append(f"{column} IN ({', '.join('?' for _ in value)})")
+                args.extend(int(v) if isinstance(v, bool) else v for v in value)
+            else:
+                clauses.append(f"{column} {_SQL_OPERATORS[op]} ?")
+                args.append(int(value) if isinstance(value, bool) else value)
+        sql = (
+            "SELECT c.chunk_id, c.opinion_id, c.cluster_id, bm25(chunks_fts) AS rank "
+            "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
+            "JOIN cases k ON k.cluster_id = c.cluster_id "
+            "JOIN courts ct ON ct.id = k.court_id "
+            "JOIN opinions o ON o.opinion_id = c.opinion_id "
+            "WHERE " + " AND ".join(clauses) + " ORDER BY rank, c.chunk_id LIMIT ?"
+        )
+        args.append(limit)
+        return [
+            FtsHit(r["chunk_id"], r["opinion_id"], r["cluster_id"], -float(r["rank"]))
+            for r in self._conn.execute(sql, args)
+        ]
+
+    # -- ingest queue ----------------------------------------------------------------------
+
+    def enqueue(self, cluster_id: int, payload: str, seed_key: str = "") -> bool:
+        """Add a cluster as pending, or refresh the payload of one already queued.
+
+        An existing row keeps its status and attempts (so done work is not redone), but takes the
+        newest search hit as payload, so a later re-ingest sees the cluster's current writings.
+        Returns ``True`` if a new row was created.
+        """
+        now = _now()
+        with self.transaction():
+            exists = self._conn.execute(
+                "SELECT 1 FROM ingest_queue WHERE cluster_id = ?", (cluster_id,)
+            ).fetchone()
+            self._conn.execute(
+                "INSERT INTO ingest_queue(cluster_id, status, payload, seed_key, enqueued_at, "
+                "updated_at) VALUES (?, 'pending', ?, ?, ?, ?) ON CONFLICT(cluster_id) DO UPDATE "
+                "SET payload = excluded.payload",
+                (cluster_id, payload, seed_key, now, now),
+            )
+        return exists is None
+
+    def queue_item(self, cluster_id: int) -> QueueItem | None:
+        row = self._conn.execute(
+            "SELECT * FROM ingest_queue WHERE cluster_id = ?", (cluster_id,)
+        ).fetchone()
+        return self._queue_item(row) if row else None
+
+    def is_done(self, cluster_id: int, marker: str) -> bool:
+        """Done *for this marker* (``"{model}@{store_id}"``): a different model or vector store
+        must re-embed into its own collection. (The column is still named ``embedder``.)"""
+        row = self._conn.execute(
+            "SELECT 1 FROM ingest_queue WHERE cluster_id = ? AND status = 'done' AND embedder = ?",
+            (cluster_id, marker),
+        ).fetchone()
+        return row is not None
+
+    def claimable(self, marker: str, limit: int | None = None) -> list[QueueItem]:
+        """Work still to do, oldest first: pending, retryable errors, and done under another
+        marker (a different embedding model or vector store)."""
+        sql = (
+            "SELECT * FROM ingest_queue WHERE "
+            "status = 'pending' OR (status = 'error' AND attempts < ?) "
+            "OR (status = 'done' AND COALESCE(embedder, '') != ?) "
+            "ORDER BY enqueued_at, cluster_id"
+        )
+        args: list[Any] = [MAX_QUEUE_ATTEMPTS, marker]
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        return [self._queue_item(r) for r in self._conn.execute(sql, args)]
+
+    def mark_done(self, cluster_id: int, marker: str) -> None:
+        self._set_status(cluster_id, QUEUE_DONE, embedder=marker, error=None)
+
+    def clear_done(self, marker: str) -> int:
+        """Forget that clusters were done for ``marker`` so they are ingested again."""
+        cur = self._conn.execute(
+            "UPDATE ingest_queue SET status = 'pending', updated_at = ? "
+            "WHERE status = 'done' AND embedder = ?",
+            (_now(), marker),
+        )
+        return cur.rowcount
+
+    def mark_error(self, cluster_id: int, error: str) -> None:
+        self._set_status(cluster_id, QUEUE_ERROR, error=error[:500], bump=True)
+
+    def mark_skipped(self, cluster_id: int, reason: str) -> None:
+        self._set_status(cluster_id, QUEUE_SKIPPED, error=reason[:500])
+
+    def _set_status(
+        self,
+        cluster_id: int,
+        status: str,
+        *,
+        embedder: str | None = None,
+        error: str | None = None,
+        bump: bool = False,
+    ) -> None:
+        self._conn.execute(
+            "UPDATE ingest_queue SET status = ?, embedder = COALESCE(?, embedder), "
+            "last_error = ?, attempts = attempts + ?, updated_at = ? WHERE cluster_id = ?",
+            (status, embedder, error, 1 if bump else 0, _now(), cluster_id),
+        )
+
+    def queue_counts(self) -> dict[str, int]:
+        rows = self._conn.execute("SELECT status, COUNT(*) FROM ingest_queue GROUP BY status")
+        return {r[0]: int(r[1]) for r in rows}
+
+    @staticmethod
+    def _queue_item(row: sqlite3.Row) -> QueueItem:
+        return QueueItem(
+            cluster_id=row["cluster_id"],
+            status=row["status"],
+            payload=row["payload"],
+            seed_key=row["seed_key"],
+            embedder=row["embedder"],
+            attempts=row["attempts"],
+            last_error=row["last_error"],
+        )

@@ -1,0 +1,41 @@
+# Starter operator seeds (ARCHITECTURE §2.1): topic queries x court groups.
+# Query syntax is CourtListener search syntax. Each page is one API call (20 hits), and the free
+# tier allows roughly 100 ingest calls/day, so keep seeds narrow and max_pages low.
+# `ca5` is limited to opinions filed before 1981-10-01 automatically (court registry).
+
+[court_groups]
+federal = ["scotus", "ca11", "flnd", "flmd", "flsd"]
+ca5_pre1981 = ["ca5"]
+florida = ["fla", "fladistctapp"]
+
+[[seeds]]
+query = '"qualified immunity" AND "excessive force"'
+groups = ["federal", "ca5_pre1981"]
+
+[[seeds]]
+query = '"summary judgment" AND "genuine dispute of material fact"'
+groups = ["federal", "ca5_pre1981"]
+
+[[seeds]]
+query = '"personal jurisdiction" AND "long-arm statute"'
+groups = ["federal", "florida"]
+
+[[seeds]]
+query = '"sovereign immunity" AND "768.28"'
+groups = ["florida", "federal"]
+
+[[seeds]]
+query = '"breach of contract" AND "damages" AND "implied covenant of good faith"'
+groups = ["florida", "federal"]
+
+[[seeds]]
+query = '"premises liability" AND "constructive knowledge" AND "transitory foreign substance"'
+groups = ["florida"]
+
+[[seeds]]
+query = '"bad faith" AND "insurer" AND "excess judgment"'
+groups = ["florida", "federal"]
+
+[[seeds]]
+query = '"statute of limitations" AND "equitable tolling"'
+groups = ["federal", "florida", "ca5_pre1981"]

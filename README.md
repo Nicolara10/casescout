@@ -17,6 +17,21 @@ pytest -m "not ml and not live"
 
 Run `pytest -m live` for live tests; they require a CourtListener API token.
 
+## Building the local corpus
+
+The real ingest (bge embeddings + Chroma) needs the `[ml]` extra, which CI does not install:
+
+```bash
+pip install -e ".[ml]"
+python -m casescout.ingest --dry-run             # print the search plan; no network
+python -m casescout.ingest --limit 20            # ingest up to 20 clusters (budgeted, resumable)
+python -m casescout.ingest --seeds my_seeds.toml # custom operator seeds (see src/casescout/ingest/seeds.toml)
+```
+
+Without `[ml]`, set `CASESCOUT_EMBEDDER=hashing CASESCOUT_VECTOR_STORE=memory` for a lexical-only
+demo run (vectors are not persisted). Runs stop cleanly when the daily CourtListener budget is used
+up; run again later to resume.
+
 ## Configuration
 
 Use `.env.example` as a template. Put secrets in `.env`, which Git ignores; never commit it.
@@ -30,7 +45,10 @@ Use `.env.example` as a template. Put secrets in `.env`, which Git ignores; neve
 - `CASESCOUT_EMBEDDING_MODEL`: Model used to embed text for retrieval.
 - `CASESCOUT_DATA_DIR`: Local data directory.
 - `CASESCOUT_LOG_LEVEL`: Logging level.
-- `HF_HOME`: Hugging Face cache directory.
+- `CASESCOUT_HF_CACHE_PATH`: Hugging Face model cache (default `data/hf_cache`).
+- `CASESCOUT_EMBEDDER`: `bge` (default) or `hashing` (stdlib-only, for tests and demos).
+- `CASESCOUT_VECTOR_STORE`: `chroma` (default, persistent) or `memory` (not persisted).
+- `CASESCOUT_METADATA_DB_PATH`, `CASESCOUT_CHROMA_PATH`: Override the corpus SQLite and Chroma locations.
 - `CASESCOUT_REMOTE_SEARCH_ENABLED`: Live CourtListener search at query time is off by default (`false`).
 - `CASESCOUT_CL_PER_MINUTE`: CourtListener requests allowed per minute.
 - `CASESCOUT_CL_PER_HOUR`: CourtListener requests allowed per hour.

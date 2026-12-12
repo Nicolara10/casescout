@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -57,6 +58,14 @@ class Settings(BaseSettings):
     http_cache_path: Path | None = None
     api_budget_path: Path | None = None
 
+    # Local corpus (Step 5). The real ingest CLI defaults to bge + Chroma; "hashing" (stdlib-only,
+    # lexical) and "memory" (not persisted) exist for CI, demos, and machines without [ml].
+    embedder: Literal["hashing", "bge"] = "bge"
+    vector_store: Literal["memory", "chroma"] = "chroma"
+    metadata_db_path: Path | None = None  # default: data_dir/casescout.sqlite3
+    chroma_path: Path | None = None  # default: data_dir/chroma
+    hf_cache_path: Path | None = None  # default: data_dir/hf_cache (Hugging Face model weights)
+
     @model_validator(mode="after")
     def _check_budget(self) -> "Settings":
         if self.cl_query_reserve >= self.cl_per_day:
@@ -70,6 +79,18 @@ class Settings(BaseSettings):
     @property
     def api_budget_file(self) -> Path:
         return self.api_budget_path or self.data_dir / "api_budget.sqlite3"
+
+    @property
+    def metadata_db_file(self) -> Path:
+        return self.metadata_db_path or self.data_dir / "casescout.sqlite3"
+
+    @property
+    def chroma_dir(self) -> Path:
+        return self.chroma_path or self.data_dir / "chroma"
+
+    @property
+    def hf_cache_dir(self) -> Path:
+        return self.hf_cache_path or self.data_dir / "hf_cache"
 
 
 @lru_cache
