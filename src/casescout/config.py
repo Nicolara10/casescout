@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     llm_provider: str = "anthropic"
     llm_model: str = "claude-sonnet-5-5"
+    llm_max_tokens: int = Field(1024, ge=64, le=8192)  # per structured call (issue extraction)
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     data_dir: Path = Path("./data")
     log_level: str = "INFO"

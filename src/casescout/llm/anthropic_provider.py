@@ -1,0 +1,212 @@
+"""Anthropic provider: structured output through ONE forced tool (ARCHITECTURE §9).
+
+The model gets exactly one tool whose ``input_schema`` is the pydantic-generated JSON schema, and
+``tool_choice`` forces it, so the only thing it can produce is an object for that schema. The
+``tool_use`` input is validated with ``schema.model_validate``; on failure the model is re-asked once
+with the validation errors (never echoing the offending values), then ``LLMOutputError`` is raised.
+
+The ``anthropic`` SDK is imported lazily (only when a client is actually built), and a ready-made
+client can be injected (``client=``), which is how tests run with no SDK call, network, or key.
+
+Log hygiene: only lengths and a short hash of the prompt are logged, never the API key or the
+system/user text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from typing import Any
+
+from pydantic import BaseModel, SecretStr, ValidationError
+
+from casescout.llm.base import LLMError, LLMOutputError, LLMResult, T
+
+logger = logging.getLogger("casescout.llm")
+
+_TOOL_NAME_BAD = re.compile(r"[^a-zA-Z0-9_-]")
+
+
+def _tool_name(schema: type[BaseModel]) -> str:
+    return "submit_" + _TOOL_NAME_BAD.sub("_", schema.__name__)[:50]
+
+
+def _validation_feedback(exc: ValidationError) -> str:
+    """Location + message of each error; the offending input values are deliberately omitted."""
+    lines = []
+    for err in exc.errors(include_input=False, include_url=False, include_context=False)[:10]:
+        # model-invented key names are not echoed back
+        loc = (
+            "<extra>"
+            if err["type"] == "extra_forbidden"
+            else (".".join(str(p) for p in err["loc"]) or "<root>")
+        )
+        lines.append(f"- {loc}: {err['msg']}")
+    return "The tool input was invalid. Fix these problems and call the tool again:\n" + "\n".join(
+        lines
+    )
+
+
+def _get(obj: Any, name: str, default: Any = None) -> Any:
+    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+class AnthropicProvider:
+    """``LLMProvider`` backed by the Anthropic Messages API.
+
+    ``max_retries`` is the number of validation re-asks (default 1), not transport retries (the SDK
+    handles those itself).
+    """
+
+    def __init__(
+        self,
+        api_key: SecretStr | str | None,
+        model: str,
+        *,
+        client: Any | None = None,
+        max_retries: int = 1,
+    ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be >= 0")
+        self._api_key = api_key if isinstance(api_key, SecretStr) else SecretStr(api_key or "")
+        self.model = model
+        self._client = client
+        self._max_retries = max_retries
+
+    def __repr__(self) -> str:
+        return f"AnthropicProvider(model={self.model!r}, api_key=<redacted>)"
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            key = self._api_key.get_secret_value()
+            if not key:
+                raise LLMError(
+                    "ANTHROPIC_API_KEY is not set; set it, or use CASESCOUT_LLM_PROVIDER=fake"
+                )
+            import anthropic  # lazy: not needed for tests/CI that inject a client
+
+            self._client = anthropic.Anthropic(api_key=key)
+        return self._client
+
+    def complete_structured(
+        self, system: str, user: str, schema: type[T], *, max_tokens: int
+    ) -> LLMResult[T]:
+        client = self._get_client()
+        tool = _tool_name(schema)
+        tools = [
+            {
+                "name": tool,
+                "description": f"Submit the {schema.__name__} result. This is the only way to answer.",
+                "input_schema": schema.model_json_schema(),
+            }
+        ]
+        tool_choice = {"type": "tool", "name": tool, "disable_parallel_tool_use": True}
+        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+        digest = hashlib.sha256(user.encode()).hexdigest()[:12]
+        input_tokens = output_tokens = 0
+        model = self.model
+        error: ValidationError | None = None
+
+        for attempt in range(self._max_retries + 1):
+            logger.debug(
+                "llm call model=%s schema=%s attempt=%d system_chars=%d user_chars=%d user_sha=%s",
+                self.model,
+                schema.__name__,
+                attempt,
+                len(system),
+                len(user),
+                digest,
+            )
+            failure: LLMError | None = None
+            try:
+                response = client.messages.create(
+                    model=self.model,
+                    max_tokens=max_tokens,
+                    system=system,
+                    messages=messages,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+            except Exception as exc:  # SDK errors vary; surface the type/status, never the payload
+                status = getattr(exc, "status_code", None)
+                failure = LLMError(
+                    f"Anthropic request failed: {type(exc).__name__}"
+                    + (f" (status {status})" if status else "")
+                )
+            if failure is not None:
+                # Raised outside the ``except`` so the SDK exception (whose body may hold request
+                # or response data) is neither ``__cause__`` nor ``__context__``.
+                raise failure
+
+            usage = _get(response, "usage")
+            input_tokens += int(_get(usage, "input_tokens", 0) or 0)
+            output_tokens += int(_get(usage, "output_tokens", 0) or 0)
+            model = _get(response, "model", None) or model
+
+            if _get(response, "stop_reason") == "max_tokens":
+                # The tool input may be cut off mid-object; re-asking with the same cap would
+                # truncate again, so fail now instead of spending the retry.
+                logger.warning("llm reply truncated at max_tokens=%d", max_tokens)
+                raise LLMOutputError("output truncated (max_tokens)")
+
+            content = list(_get(response, "content", []) or [])
+            block = next(
+                (b for b in content if _get(b, "type") == "tool_use" and _get(b, "name") == tool),
+                None,
+            )
+            if block is None:
+                logger.warning("llm reply had no %s tool call (attempt %d)", tool, attempt)
+                error = None
+                messages = [
+                    {
+                        "role": "user",
+                        "content": user
+                        + "\n\nYour previous reply did not call the required tool. "
+                        + f"Call {tool} with your answer.",
+                    }
+                ]
+                continue
+            try:
+                value = schema.model_validate(_get(block, "input"))
+            except ValidationError as exc:
+                error = exc
+                logger.warning(
+                    "llm output failed %s validation (attempt %d, %d errors)",
+                    schema.__name__,
+                    attempt,
+                    exc.error_count(),
+                )
+                messages = [
+                    {"role": "user", "content": user},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": _get(block, "id"),
+                                "name": tool,
+                                "input": _get(block, "input"),
+                            }
+                        ],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": _get(block, "id"),
+                                "content": _validation_feedback(exc),
+                                "is_error": True,
+                            }
+                        ],
+                    },
+                ]
+                continue
+            return LLMResult(value, input_tokens, output_tokens, model)
+
+        detail = f"{error.error_count()} validation errors" if error else "no tool call"
+        raise LLMOutputError(
+            f"model output unusable for {schema.__name__} after {self._max_retries + 1} attempts "
+            f"({detail})"
+        )

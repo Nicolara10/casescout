@@ -31,7 +31,13 @@ class Forum(FrozenDomainModel):
 
 class Issue(DomainModel):
     """Internal, planner-derived issue. May carry LLM-derived strings (queries, hints); it is
-    never returned to the user. See :class:`IssueSummary` for the returned form."""
+    never returned to the user. See :class:`IssueSummary` for the returned form.
+
+    OUTBOUND CONTRACT: ``local_queries`` and ``statute_hints`` are LLM-authored free text for LOCAL
+    use only. They must never be sent, as text, to any remote API (CourtListener, govinfo): remote
+    queries are rendered from vocabulary ``TermId``s only (``RemoteQuery.from_terms``). Pinned by
+    ``tests/test_outbound_confidentiality.py``.
+    """
 
     law_type: LawType
     forum: Forum
