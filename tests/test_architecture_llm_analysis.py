@@ -112,3 +112,28 @@ def test_anthropic_import_is_real_but_not_top_level():
 )
 def test_scanner_rejects_forbidden_imports(source):
     assert _violations(source, ("casescout", "llm"), {"domain", "llm"}, frozenset({"anthropic"}))
+
+
+PURE_RANKING = {"binding.py", "authority.py", "rerank.py"}
+
+
+def test_ranking_modules_import_domain_and_each_other_only():
+    """``analysis.{binding,authority,rerank}`` are pure: domain (+ each other) and stdlib only.
+
+    No ``llm``, ``store``, ``sources``, ``config``, ``graph``, ``retrieval`` or ``agent``; in
+    particular ``authority`` does not import ``graph.goodlaw`` (the Step 8 court-authority rules
+    stay where they are)."""
+    found = {p.name for p in ANALYSIS_FILES} & PURE_RANKING
+    assert found == PURE_RANKING
+    allowed_analysis = ("casescout.analysis.binding", "casescout.analysis.authority")
+    for path in ANALYSIS_FILES:
+        if path.name not in PURE_RANKING:
+            continue
+        assert _violations(path.read_text(), _package(path), {"domain", "analysis"}) == []
+        mods = _imported_modules(path.read_text(), _package(path))
+        for module in mods:
+            if module.startswith("casescout.analysis"):
+                # ``from casescout.analysis.binding import assess`` is reported as ``...binding.assess``
+                assert module.startswith(allowed_analysis), (path.name, module)
+        assert not any(m.startswith("casescout.llm") for m in mods), path.name
+        assert not any(m.startswith("pydantic") for m in mods), path.name  # stdlib + domain only
