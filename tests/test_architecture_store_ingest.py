@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import casescout.ingest
+import casescout.retrieval
 import casescout.store
 from test_domain_boundaries import BEYOND_TOP_LEVEL, DYNAMIC_NON_LITERAL, _imported_modules
 
@@ -26,6 +27,7 @@ ML_LIBS = frozenset({"chromadb", "sentence_transformers", "torch", "numpy", "tra
 SRC = Path(casescout.store.__file__).parent.parent.parent
 STORE_FILES = sorted(Path(casescout.store.__file__).parent.rglob("*.py"))
 INGEST_FILES = sorted(Path(casescout.ingest.__file__).parent.rglob("*.py"))
+RETRIEVAL_FILES = sorted(Path(casescout.retrieval.__file__).parent.rglob("*.py"))
 
 
 def _package(path: Path) -> tuple[str, ...]:
@@ -88,6 +90,9 @@ def test_files_are_discovered():
     assert {"pipeline.py", "attribution.py", "chunking.py", "__main__.py", "text.py"} <= {
         p.name for p in INGEST_FILES
     }
+    assert {"filters.py", "fusion.py", "models.py", "remote.py", "retriever.py"} <= {
+        p.name for p in RETRIEVAL_FILES
+    }
 
 
 @pytest.mark.parametrize("path", STORE_FILES, ids=_rel)
@@ -98,6 +103,28 @@ def test_store_imports_only_domain_and_lazy_ml(path):
 @pytest.mark.parametrize("path", [p for p in INGEST_FILES if p.name != "__main__.py"], ids=_rel)
 def test_ingest_imports_sources_store_domain_only(path):
     assert _violations(path, {"sources", "store", "domain", "ingest"}, ml_in_functions=False) == []
+
+
+@pytest.mark.parametrize("path", RETRIEVAL_FILES, ids=_rel)
+def test_retrieval_imports_store_sources_domain_only(path):
+    allowed = {"store", "sources", "domain", "retrieval"}
+    assert _violations(path, allowed, ml_in_functions=False) == []
+    imported = _imported_modules(path.read_text(), _package(path))
+    # config / llm / agent / api are forbidden, and from ``sources`` retrieval may only use the
+    # typed error hierarchy (so it can never build a client or issue a request itself).
+    assert not {
+        m
+        for m in imported
+        if m.split(".")[:2]
+        in (
+            ["casescout", "config"],
+            ["casescout", "llm"],
+            ["casescout", "agent"],
+            ["casescout", "api"],
+        )
+    }
+    sources = {m for m in imported if m.startswith("casescout.sources")}
+    assert all(m.startswith("casescout.sources.errors") for m in sources - {"casescout.sources"})
 
 
 def test_only_the_ingest_composition_root_may_import_config():
@@ -111,7 +138,7 @@ def test_only_the_ingest_composition_root_may_import_config():
 
 
 def test_ml_libraries_are_not_imported_at_module_top_level_anywhere():
-    for path in [*STORE_FILES, *INGEST_FILES]:
+    for path in [*STORE_FILES, *INGEST_FILES, *RETRIEVAL_FILES]:
         top = _imported_modules(_top_level_source(path.read_text()), _package(path))
         assert not {m for m in top if m.split(".")[0] in ML_LIBS}, _rel(path)
 
