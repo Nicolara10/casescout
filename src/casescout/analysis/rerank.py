@@ -30,19 +30,16 @@ from typing import Final
 from casescout.analysis.authority import authority_weight
 from casescout.analysis.binding import assess
 from casescout.domain import (
-    BasisCode,
-    BindingAssessment,
-    BindingStatus,
     Case,
-    ConditionCode,
     GoodLawSignal,
     GoodLawStatus,
     Issue,
     RankedCase,
     ScoreComponent,
-    Stance,
     StanceResult,
-    TemplateText,
+)
+from casescout.domain.templates import (
+    explain,
 )
 
 CLASSIFIER_WEIGHT: Final = 0.7
@@ -124,64 +121,3 @@ def _rank_one(candidate: RerankCandidate, issue: Issue) -> RankedCase:
         },
         explanation=explain(stance.stance, binding, good_law.status),
     )
-
-
-# -- explanation: fixed templates only ----------------------------------------------------------
-
-STANCE_TEMPLATES: Final[dict[Stance, str]] = {
-    Stance.SUPPORTS_USER: "The cited passage supports your position.",
-    Stance.SUPPORTS_OPPONENT: "The cited passage supports the opposing position.",
-    Stance.NEUTRAL: "The cited passage is relevant but does not clearly favor either side.",
-}
-STATUS_TEMPLATES: Final[dict[BindingStatus, str]] = {
-    BindingStatus.BINDING: "Binding authority in your forum.",
-    BindingStatus.PRESUMPTIVELY_FOLLOWED: "Presumptively followed in your forum.",
-    BindingStatus.PERSUASIVE: "Persuasive authority only in your forum.",
-    BindingStatus.UNDETERMINED: "Binding effect in your forum could not be determined.",
-}
-BASIS_TEMPLATES: Final[dict[BasisCode, str]] = {
-    BasisCode.SAME_SYSTEM_SUPREME_COURT: "Basis: decision of the highest court of the forum's own system.",
-    BasisCode.OWN_DISTRICT_DCA: "Basis: decision of the forum's own district court of appeal.",
-    BasisCode.OTHER_OR_UNKNOWN_DISTRICT_DCA: (
-        "Basis: decision of another or unidentified district court of appeal."
-    ),
-    BasisCode.SISTER_DCA: "Basis: decision of a sister district court of appeal.",
-    BasisCode.SCOTUS_FEDERAL_QUESTION: "Basis: U.S. Supreme Court decision on a federal question.",
-    BasisCode.CIRCUIT_PRIOR_PANEL: "Basis: published decision of the controlling federal circuit.",
-    BasisCode.ERIE_STATE_AUTHORITY: "Basis: state authority applied by a federal court on state law.",
-    BasisCode.NOT_BINDING_COURT: "Basis: this court's decisions do not bind your forum.",
-    BasisCode.NON_PRECEDENTIAL: "Basis: non-precedential decision.",
-    BasisCode.INSUFFICIENT_INPUT: "Basis: forum, district, or law type not sufficiently identified.",
-}
-CONDITION_TEMPLATES: Final[dict[ConditionCode, str]] = {
-    ConditionCode.SUBJECT_TO_SCOTUS: "Subject to controlling U.S. Supreme Court authority.",
-    ConditionCode.INTER_DISTRICT_CONFLICT_UNCHECKED: (
-        "Binds absent an inter-district conflict; conflicts were not checked."
-    ),
-    ConditionCode.ABSENT_INTERVENING_STATE_AUTHORITY: (
-        "Binding absent intervening Florida authority."
-    ),
-    ConditionCode.ABSENT_CONTRARY_STATE_HIGH_COURT_INDICATION: (
-        "Followed unless there is persuasive indication the Florida Supreme Court would decide "
-        "otherwise."
-    ),
-}
-GOOD_LAW_TEMPLATES: Final[dict[GoodLawStatus, str]] = {
-    GoodLawStatus.NO_NEGATIVE_SIGNAL_FOUND: "No negative treatment signal was found by the heuristic check.",
-    GoodLawStatus.UNKNOWN: "Negative treatment was not checked or could not be resolved.",
-    GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT: (
-        "Possible negative treatment was detected; verify before relying on it."
-    ),
-}
-
-
-def explain(stance: Stance, binding: BindingAssessment, good_law: GoodLawStatus) -> TemplateText:
-    """Join fixed template fragments chosen by enum value (no free text, no interpolation)."""
-    parts = [
-        STANCE_TEMPLATES[stance],
-        STATUS_TEMPLATES[binding.status],
-        BASIS_TEMPLATES[binding.basis],
-        *(CONDITION_TEMPLATES[c] for c in binding.conditions),
-        GOOD_LAW_TEMPLATES[good_law],
-    ]
-    return " ".join(parts)

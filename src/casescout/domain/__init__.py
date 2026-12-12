@@ -13,6 +13,7 @@ from casescout.domain.enums import (
     CourtSystem,
     GoodLawStatus,
     LawType,
+    NoticeCode,
     PrecedentialStatus,
     ScoreComponent,
     Stance,
@@ -31,12 +32,14 @@ from casescout.domain.results import (
     VerificationSummary,
 )
 from casescout.domain.spans import SourceSpan, Span
-from casescout.domain.statutes import CitedStatuteRef, FederalStatute, Statute
+from casescout.domain.statutes import CitedStatuteRef, FederalStatute, Statute, revalidate_statute
+from casescout.domain.templates import NOTICE_TEMPLATES, is_template_text
 from casescout.domain.vocab import TermId, VocabTerm, get_vocab, load_vocab
 
 __all__ = [
     "DISCLAIMER",
     "GOOD_LAW_CAUTION",
+    "NOTICE_TEMPLATES",
     "REPORTERS",
     "BasisCode",
     "BindingAssessment",
@@ -59,6 +62,7 @@ __all__ = [
     "Issue",
     "IssueSummary",
     "LawType",
+    "NoticeCode",
     "Opinion",
     "PrecedentialStatus",
     "RankedCase",
@@ -76,7 +80,9 @@ __all__ = [
     "VerificationSummary",
     "VocabTerm",
     "cluster_url",
+    "is_template_text",
     "get_courts",
     "get_vocab",
     "load_vocab",
+    "revalidate_statute",
 ]

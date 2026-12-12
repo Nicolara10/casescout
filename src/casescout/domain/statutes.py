@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from casescout.domain.base import DomainModel
 from casescout.domain.enums import CourtSystem
@@ -39,3 +39,15 @@ class CitedStatuteRef(DomainModel):
 
 # Discriminated by ``kind`` (an explicit tag, so parsing is unambiguous).
 Statute = Annotated[FederalStatute | CitedStatuteRef, Field(discriminator="kind")]
+
+
+_STATUTE_ADAPTER: TypeAdapter[FederalStatute | CitedStatuteRef] = TypeAdapter(Statute)
+
+
+def revalidate_statute(
+    statute: FederalStatute | CitedStatuteRef,
+) -> FederalStatute | CitedStatuteRef:
+    """Re-validate ``statute`` against the BASE union types (never ``type(statute)``), so a
+    subclass carrying extra fields, or a ``model_construct``-ed instance, cannot pass as itself.
+    Raises ``ValueError`` (pydantic's ``ValidationError``) if it is not a valid statute."""
+    return _STATUTE_ADAPTER.validate_python(statute.model_dump())

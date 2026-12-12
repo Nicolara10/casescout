@@ -56,7 +56,7 @@ class GoodLawSignal(DomainModel):
 
 
 class RankedCase(DomainModel):
-    # TODO(Step 13): ``stance`` must agree with the supporting/opposing list that holds this case.
+    # ``stance`` must agree with the list that holds this case: enforced by ``analysis.verify.decide``.
     case: Case
     stance: Stance
     passage: SourceSpan
@@ -88,6 +88,7 @@ class UsageSummary(DomainModel):
 
 
 class ResearchResponse(DomainModel):
+    # TODO(Step 13): constrain ``request_id`` with a pattern (server-generated ids only).
     request_id: str
     issue: IssueSummary
     supporting: list[RankedCase] = Field(default_factory=list)

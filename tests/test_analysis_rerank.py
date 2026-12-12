@@ -24,6 +24,7 @@ from casescout.domain import (
     StanceResult,
     UserSide,
 )
+from casescout.domain import templates as tpl
 from ingest_helpers import make_case
 
 TRIAL = Forum(system=CourtSystem.FLORIDA, level=CourtLevel.TRIAL, fl_district=3)
@@ -221,11 +222,11 @@ def test_stance_does_not_change_the_score():
 # -- explanation: templates only ----------------------------------------------------------------
 
 _ALL_FRAGMENTS = {
-    *rr.STANCE_TEMPLATES.values(),
-    *rr.STATUS_TEMPLATES.values(),
-    *rr.BASIS_TEMPLATES.values(),
-    *rr.CONDITION_TEMPLATES.values(),
-    *rr.GOOD_LAW_TEMPLATES.values(),
+    *tpl.STANCE_TEMPLATES.values(),
+    *tpl.STATUS_TEMPLATES.values(),
+    *tpl.BASIS_TEMPLATES.values(),
+    *tpl.CONDITION_TEMPLATES.values(),
+    *tpl.GOOD_LAW_TEMPLATES.values(),
 }
 
 
@@ -250,21 +251,21 @@ def test_explanation_is_template_only(court, signal):
 
 
 def test_explanation_covers_every_enum_member():
-    assert set(rr.STANCE_TEMPLATES) == set(Stance)
-    assert set(rr.GOOD_LAW_TEMPLATES) == set(GoodLawStatus)
+    assert set(tpl.STANCE_TEMPLATES) == set(Stance)
+    assert set(tpl.GOOD_LAW_TEMPLATES) == set(GoodLawStatus)
     from casescout.domain import BasisCode, BindingStatus, ConditionCode
 
-    assert set(rr.STATUS_TEMPLATES) == set(BindingStatus)
-    assert set(rr.BASIS_TEMPLATES) == set(BasisCode)
-    assert set(rr.CONDITION_TEMPLATES) == set(ConditionCode)
+    assert set(tpl.STATUS_TEMPLATES) == set(BindingStatus)
+    assert set(tpl.BASIS_TEMPLATES) == set(BasisCode)
+    assert set(tpl.CONDITION_TEMPLATES) == set(ConditionCode)
     assert len(_ALL_FRAGMENTS) == sum(
         len(t)
         for t in (
-            rr.STANCE_TEMPLATES,
-            rr.STATUS_TEMPLATES,
-            rr.BASIS_TEMPLATES,
-            rr.CONDITION_TEMPLATES,
-            rr.GOOD_LAW_TEMPLATES,
+            tpl.STANCE_TEMPLATES,
+            tpl.STATUS_TEMPLATES,
+            tpl.BASIS_TEMPLATES,
+            tpl.CONDITION_TEMPLATES,
+            tpl.GOOD_LAW_TEMPLATES,
         )
     )  # no two templates are identical
 
@@ -272,14 +273,14 @@ def test_explanation_covers_every_enum_member():
 def test_explanation_renders_conditions_of_the_assessment():
     pardo = cand(1, "fladistctapp", fl_district=1)
     [r] = rerank([pardo], ISSUE)
-    assert rr.CONDITION_TEMPLATES[r.binding.conditions[0]] in r.explanation
+    assert tpl.CONDITION_TEMPLATES[r.binding.conditions[0]] in r.explanation
     assert explain(Stance.NEUTRAL, r.binding, GoodLawStatus.UNKNOWN) == " ".join(
         [
-            rr.STANCE_TEMPLATES[Stance.NEUTRAL],
-            rr.STATUS_TEMPLATES[r.binding.status],
-            rr.BASIS_TEMPLATES[r.binding.basis],
-            *(rr.CONDITION_TEMPLATES[c] for c in r.binding.conditions),
-            rr.GOOD_LAW_TEMPLATES[GoodLawStatus.UNKNOWN],
+            tpl.STANCE_TEMPLATES[Stance.NEUTRAL],
+            tpl.STATUS_TEMPLATES[r.binding.status],
+            tpl.BASIS_TEMPLATES[r.binding.basis],
+            *(tpl.CONDITION_TEMPLATES[c] for c in r.binding.conditions),
+            tpl.GOOD_LAW_TEMPLATES[GoodLawStatus.UNKNOWN],
         ]
     )
 

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
+from casescout.domain.templates import require_template_text
 from casescout.domain.vocab import TERM_ID_PATTERN
 
-# Fixed, enum-keyed message text (§8.1). A plain string for now.
-# TODO(Step 12): make this a distinct type so a bare ``str`` can never be returned (§8.1 schema walk).
-TemplateText = str
+# Fixed, enum-keyed message text (§8.1): validated against the template registry, so an LLM-authored
+# string cannot be assigned to a TemplateText field (it fails validation; §8.6 test 6).
+TemplateText = Annotated[str, AfterValidator(require_template_text)]
 
 # A vocabulary term id validated by shape, so area_terms can never carry free text.
 TermIdField = Annotated[str, StringConstraints(pattern=f"^{TERM_ID_PATTERN}$")]

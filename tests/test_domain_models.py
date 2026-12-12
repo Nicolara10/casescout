@@ -13,6 +13,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from casescout.domain import (
     DISCLAIMER,
     GOOD_LAW_CAUTION,
+    NOTICE_TEMPLATES,
     BasisCode,
     BindingAssessment,
     BindingStatus,
@@ -34,6 +35,7 @@ from casescout.domain import (
     Issue,
     IssueSummary,
     LawType,
+    NoticeCode,
     Opinion,
     PrecedentialStatus,
     RankedCase,
@@ -49,6 +51,7 @@ from casescout.domain import (
     get_courts,
     get_vocab,
 )
+from casescout.domain.templates import STANCE_TEMPLATES
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -109,7 +112,7 @@ def make_ranked() -> RankedCase:
         good_law=GoodLawSignal(status=GoodLawStatus.UNKNOWN),
         score=0.42,
         score_breakdown={ScoreComponent.RELEVANCE: 0.7, ScoreComponent.AUTHORITY: 1.0},
-        explanation="template",
+        explanation=STANCE_TEMPLATES[Stance.SUPPORTS_USER],
     )
 
 
@@ -756,7 +759,7 @@ def test_research_response_roundtrip_and_defaults():
             opposing=[make_ranked()],
             unclassified_candidates=[make_case(cluster_id=99)],
             statutes=[make_federal(), make_ref()],
-            notices=["corpus is partial"],
+            notices=[NOTICE_TEMPLATES[NoticeCode.UNVERIFIED_OMITTED]],
             corpus_as_of=NOW,
         )
     )

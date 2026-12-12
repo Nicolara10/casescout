@@ -26,8 +26,10 @@ class CitationStatus(StrEnum):
     VERIFIED_LOCAL = "VERIFIED_LOCAL"  # resolved against the local store
     VERIFIED_LOOKUP = "VERIFIED_LOOKUP"  # Citation Lookup 200 resolving to one cluster
     AMBIGUOUS = "AMBIGUOUS"  # Citation Lookup 300
-    NOT_FOUND = "NOT_FOUND"  # Citation Lookup 404
-    UNCHECKED = "UNCHECKED"  # not checked, or lookup 400/429
+    # Citation Lookup 404, or 400: a well-formed key the server rejects is treated as fabricated
+    # (``analysis.evidence`` maps both here; it is dropped and counted as a hallucination event).
+    NOT_FOUND = "NOT_FOUND"
+    UNCHECKED = "UNCHECKED"  # not checked, or lookup 429/error/unrecognized status
 
 
 class LawType(StrEnum):
@@ -120,3 +122,9 @@ class ConditionCode(StrEnum):
     INTER_DISTRICT_CONFLICT_UNCHECKED = "INTER_DISTRICT_CONFLICT_UNCHECKED"  # Pardo
     ABSENT_INTERVENING_STATE_AUTHORITY = "ABSENT_INTERVENING_STATE_AUTHORITY"  # Erie, 11th Cir.
     ABSENT_CONTRARY_STATE_HIGH_COURT_INDICATION = "ABSENT_CONTRARY_STATE_HIGH_COURT_INDICATION"
+
+
+class NoticeCode(StrEnum):
+    """Keys of the fixed user-facing notices (``domain.templates.NOTICE_TEMPLATES``, §8.1)."""
+
+    UNVERIFIED_OMITTED = "UNVERIFIED_OMITTED"  # the verifier dropped or demoted unverified items
