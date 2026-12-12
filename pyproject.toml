@@ -16,6 +16,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]",
     "networkx>=3.3",
+    "eyecite>=2.7",
     "anthropic",
 ]
 

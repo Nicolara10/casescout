@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+import casescout.graph
 import casescout.ingest
 import casescout.retrieval
 import casescout.store
@@ -28,6 +29,9 @@ SRC = Path(casescout.store.__file__).parent.parent.parent
 STORE_FILES = sorted(Path(casescout.store.__file__).parent.rglob("*.py"))
 INGEST_FILES = sorted(Path(casescout.ingest.__file__).parent.rglob("*.py"))
 RETRIEVAL_FILES = sorted(Path(casescout.retrieval.__file__).parent.rglob("*.py"))
+GRAPH_FILES = sorted(Path(casescout.graph.__file__).parent.rglob("*.py"))
+# Third-party libraries ``graph`` may import (both are normal runtime dependencies).
+GRAPH_THIRD_PARTY = frozenset({"eyecite", "networkx"})
 
 
 def _package(path: Path) -> tuple[str, ...]:
@@ -127,6 +131,43 @@ def test_retrieval_imports_store_sources_domain_only(path):
     assert all(m.startswith("casescout.sources.errors") for m in sources - {"casescout.sources"})
 
 
+def _graph_violations(path: Path, allowed_casescout: set[str]) -> list[str]:
+    bad = _violations(path, allowed_casescout, ml_in_functions=False)
+    return [m for m in bad if m.split(".")[0] not in GRAPH_THIRD_PARTY]
+
+
+@pytest.mark.parametrize("path", [p for p in GRAPH_FILES if p.name != "__main__.py"], ids=_rel)
+def test_graph_imports_store_sources_domain_only(path):
+    assert _graph_violations(path, {"store", "sources", "domain", "graph"}) == []
+    imported = _imported_modules(path.read_text(), _package(path))
+    assert "casescout.config" not in imported
+
+
+def test_only_the_graph_composition_root_may_import_config():
+    main = next(p for p in GRAPH_FILES if p.name == "__main__.py")
+    assert _graph_violations(main, {"store", "sources", "domain", "graph", "config"}) == []
+    assert "casescout.config" in _imported_modules(main.read_text(), _package(main))
+
+
+@pytest.mark.parametrize(
+    "source", ["from casescout.retrieval import x", "import httpx", "import chromadb"]
+)
+def test_graph_scanner_rejects_other_packages_and_unlisted_libraries(source):
+    path = SRC / "casescout/graph/x.py"
+    allowed = {"store", "sources", "domain", "graph"}
+    assert _violations(path, allowed, ml_in_functions=False, source=source)
+    assert _violations(path, allowed, ml_in_functions=False, source="import eyecite") != []
+    # ...and eyecite / networkx are the two third-party libraries graph is explicitly granted.
+    third = [m for m in _violations(path, allowed, ml_in_functions=False, source="import eyecite")]
+    assert [m for m in third if m.split(".")[0] not in GRAPH_THIRD_PARTY] == []
+
+
+def test_eyecite_is_imported_lazily_in_graph():
+    extract = (SRC / "casescout/graph/extract.py").read_text()
+    assert "eyecite" in _imported_modules(extract, ("casescout", "graph"))
+    assert "eyecite" not in _imported_modules(_top_level_source(extract), ("casescout", "graph"))
+
+
 def test_only_the_ingest_composition_root_may_import_config():
     main = next(p for p in INGEST_FILES if p.name == "__main__.py")
     allowed = {"sources", "store", "domain", "ingest", "config"}
@@ -138,7 +179,7 @@ def test_only_the_ingest_composition_root_may_import_config():
 
 
 def test_ml_libraries_are_not_imported_at_module_top_level_anywhere():
-    for path in [*STORE_FILES, *INGEST_FILES, *RETRIEVAL_FILES]:
+    for path in [*STORE_FILES, *INGEST_FILES, *RETRIEVAL_FILES, *GRAPH_FILES]:
         top = _imported_modules(_top_level_source(path.read_text()), _package(path))
         assert not {m for m in top if m.split(".")[0] in ML_LIBS}, _rel(path)
 

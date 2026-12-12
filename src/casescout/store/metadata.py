@@ -84,6 +84,24 @@ class QueueItem:
     last_error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class Edge:
+    """One opinion-level citation edge: ``citing_opinion_id`` cites ``cited_opinion_id``."""
+
+    citing_opinion_id: int
+    cited_opinion_id: int
+    depth: int | None = None
+    source: str = "courtlistener"
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterEdge:
+    """A cluster-level cites edge (cases, not writings; ARCHITECTURE §2.2)."""
+
+    citing_cluster_id: int
+    cited_cluster_id: int
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -344,7 +362,166 @@ class MetadataStore:
         ).fetchone()
         return int(row[0]) if row else None
 
+    def opinion_ids_for_cluster(self, cluster_id: int) -> list[int]:
+        """Every opinion ID mapped to the cluster (including writings never fetched)."""
+        rows = self._conn.execute(
+            "SELECT opinion_id FROM opinion_map WHERE cluster_id = ? ORDER BY opinion_id",
+            (cluster_id,),
+        )
+        return [int(r[0]) for r in rows]
+
+    def primary_opinion_id(self, cluster_id: int) -> int | None:
+        """The cluster's representative opinion (lowest mapped ID), or ``None`` if none is mapped."""
+        row = self._conn.execute(
+            "SELECT MIN(opinion_id) FROM opinion_map WHERE cluster_id = ?", (cluster_id,)
+        ).fetchone()
+        return int(row[0]) if row and row[0] is not None else None
+
+    # -- citation graph edges --------------------------------------------------------------
+    # This store is the single owner of the ``edges`` table (ARCHITECTURE §5); ``graph`` calls
+    # these methods. Rows are opinion-level; cluster IDs are filled from ``opinion_map`` (§2.2).
+
+    def add_edges(self, edges: Iterable[Edge]) -> int:
+        """Insert edges, idempotently (PK = citing + cited opinion). Returns how many were new.
+
+        Cluster IDs come from ``opinion_map`` when known (else stay NULL until
+        ``resolve_edge_clusters``). On conflict an existing cluster ID or depth is kept unless the
+        new row supplies one, and the source changes only when the new row carries a ``depth``
+        (the paid ``opinions-cited`` data is richer than a locally parsed edge).
+        """
+        added = 0
+        with self.transaction():
+            for edge in edges:
+                key = (edge.citing_opinion_id, edge.cited_opinion_id)
+                exists = self._conn.execute(
+                    "SELECT 1 FROM edges WHERE citing_opinion_id = ? AND cited_opinion_id = ?", key
+                ).fetchone()
+                self._conn.execute(
+                    "INSERT INTO edges(citing_opinion_id, cited_opinion_id, citing_cluster_id, "
+                    "cited_cluster_id, depth, source) VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(citing_opinion_id, cited_opinion_id) DO UPDATE SET "
+                    "citing_cluster_id=COALESCE(excluded.citing_cluster_id, citing_cluster_id), "
+                    "cited_cluster_id=COALESCE(excluded.cited_cluster_id, cited_cluster_id), "
+                    "source=CASE WHEN excluded.depth IS NOT NULL THEN excluded.source "
+                    "ELSE source END, "
+                    "depth=COALESCE(excluded.depth, depth)",
+                    (
+                        *key,
+                        self.cluster_for_opinion(edge.citing_opinion_id),
+                        self.cluster_for_opinion(edge.cited_opinion_id),
+                        edge.depth,
+                        edge.source,
+                    ),
+                )
+                added += exists is None
+        return added
+
+    def prune_edges(self, citing_opinion_id: int, source: str, keep_cited: Iterable[int]) -> int:
+        """Delete this opinion's ``source`` edges whose cited opinion is not in ``keep_cited``.
+
+        Lets a re-parse drop edges its text no longer supports. Returns the number removed.
+        """
+        keep = sorted(set(keep_cited))
+        # TODO(deferred): ``NOT IN`` binds one variable per kept ID, so an opinion citing more than
+        # SQLite's variable limit (~32k) held cases would fail; chunk or use a temp table if needed.
+        sql = "DELETE FROM edges WHERE citing_opinion_id = ? AND source = ?"
+        if keep:
+            sql += f" AND cited_opinion_id NOT IN ({', '.join('?' for _ in keep)})"
+        return self._conn.execute(sql, [citing_opinion_id, source, *keep]).rowcount
+
+    def resolve_edge_clusters(self) -> int:
+        """Backfill NULL cluster IDs from ``opinion_map`` as it grows. Returns rows touched."""
+        touched = 0
+        with self.transaction():
+            for column, side in (
+                ("citing_cluster_id", "citing_opinion_id"),
+                ("cited_cluster_id", "cited_opinion_id"),
+            ):
+                cur = self._conn.execute(
+                    f"UPDATE edges SET {column} = (SELECT m.cluster_id FROM opinion_map m "
+                    f"WHERE m.opinion_id = edges.{side}) WHERE {column} IS NULL AND EXISTS "
+                    f"(SELECT 1 FROM opinion_map m WHERE m.opinion_id = edges.{side})"
+                )
+                touched += cur.rowcount
+        return touched
+
+    def count_edges(self) -> int:
+        """Opinion-level rows in ``edges``."""
+        return int(self._conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0])
+
+    # Cluster-level view: opinion_map wins over the stored cluster IDs (it is always current);
+    # rows whose ends cannot both be resolved, and self-loops, are dropped. Parameters are bound.
+    _CLUSTER_EDGES = (
+        "SELECT DISTINCT COALESCE(mc.cluster_id, e.citing_cluster_id) AS citing, "
+        "COALESCE(md.cluster_id, e.cited_cluster_id) AS cited FROM edges e "
+        "LEFT JOIN opinion_map mc ON mc.opinion_id = e.citing_opinion_id "
+        "LEFT JOIN opinion_map md ON md.opinion_id = e.cited_opinion_id"
+    )
+
+    def iter_edges(self) -> Iterator[ClusterEdge]:
+        """Distinct cluster→cluster cites edges (best-effort resolution, no self-loops)."""
+        rows = self._conn.execute(
+            f"SELECT citing, cited FROM ({self._CLUSTER_EDGES}) "
+            "WHERE citing IS NOT NULL AND cited IS NOT NULL AND citing != cited "
+            "ORDER BY citing, cited"
+        ).fetchall()
+        for row in rows:
+            yield ClusterEdge(int(row[0]), int(row[1]))
+
+    # NOTE: out_edges / in_edges / in_degree re-run the cluster view (full edge scan) per call.
+    # Fine for spot lookups; Step 8 should use ``CitationGraph`` for bulk or repeated lookups.
+    def out_edges(self, cluster_id: int) -> list[ClusterEdge]:
+        """Cluster-level edges this case cites, ordered by cited cluster."""
+        rows = self._conn.execute(
+            f"SELECT citing, cited FROM ({self._CLUSTER_EDGES}) "
+            "WHERE citing = ? AND cited IS NOT NULL AND cited != citing ORDER BY cited",
+            (cluster_id,),
+        )
+        return [ClusterEdge(int(r[0]), int(r[1])) for r in rows]
+
+    def in_edges(self, cluster_id: int) -> list[ClusterEdge]:
+        """Cluster-level edges of the cases that cite this one, ordered by citing cluster."""
+        rows = self._conn.execute(
+            f"SELECT citing, cited FROM ({self._CLUSTER_EDGES}) "
+            "WHERE cited = ? AND citing IS NOT NULL AND citing != cited ORDER BY citing",
+            (cluster_id,),
+        )
+        return [ClusterEdge(int(r[0]), int(r[1])) for r in rows]
+
+    def in_degree(self, cluster_id: int) -> int:
+        """Distinct clusters citing this one (store-wide; ``CitationGraph`` limits it to the corpus)."""
+        return len(self.in_edges(cluster_id))
+
+    def cluster_ids(self) -> list[int]:
+        """Every stored case's cluster ID."""
+        return [int(r[0]) for r in self._conn.execute("SELECT cluster_id FROM cases ORDER BY 1")]
+
+    def cluster_by_citation(self, volume: str, reporter: str, page: str) -> int | None:
+        """The stored case whose own reporter citation is ``volume reporter page``, if any.
+
+        Reverse-looks-up the ``citations`` table (exact match first; then ignoring spaces in the
+        reporter, so ``So.2d`` finds ``So. 2d``). The answer is the holding row's ``cluster_id``
+        (always a row in ``cases``). Several held cases can share one page (Florida DCA table
+        affirmances, duplicate clusters); if more than one distinct case matches, the citation is
+        ambiguous and the result is ``None`` (no edge beats a possibly wrong one).
+        """
+        sql = (
+            "SELECT DISTINCT cluster_id FROM citations WHERE volume = ? AND {} AND page = ? LIMIT 2"
+        )
+        volume, reporter, page = volume.strip(), reporter.strip(), page.strip()
+        rows = self._conn.execute(sql.format("reporter = ?"), (volume, reporter, page)).fetchall()
+        if not rows:
+            rows = self._conn.execute(
+                sql.format("REPLACE(reporter, ' ', '') = ?"),
+                (volume, reporter.replace(" ", ""), page),
+            ).fetchall()
+        return int(rows[0][0]) if len(rows) == 1 else None
+
     # -- opinions --------------------------------------------------------------------------
+
+    def opinion_ids(self) -> list[int]:
+        """Every stored opinion's ID, ascending (load each with ``get_opinion``)."""
+        return [int(r[0]) for r in self._conn.execute("SELECT opinion_id FROM opinions ORDER BY 1")]
 
     def upsert_opinion(self, opinion: Opinion) -> None:
         spans = json.dumps([[s.char_start, s.char_end] for s in opinion.attributable_spans])

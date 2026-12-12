@@ -5,7 +5,15 @@ inside ``ChromaVectorStore`` / ``BgeEmbedder``; importing this package never loa
 """
 
 from casescout.store.embedder import BgeEmbedder, Embedder, HashingEmbedder
-from casescout.store.metadata import FtsHit, MetadataStore, QueueItem, StoreError, fts_query
+from casescout.store.metadata import (
+    ClusterEdge,
+    Edge,
+    FtsHit,
+    MetadataStore,
+    QueueItem,
+    StoreError,
+    fts_query,
+)
 from casescout.store.vectors import (
     FILTER_FIELDS,
     ChromaVectorStore,
@@ -22,6 +30,8 @@ __all__ = [
     "FILTER_FIELDS",
     "BgeEmbedder",
     "ChromaVectorStore",
+    "ClusterEdge",
+    "Edge",
     "Embedder",
     "FtsHit",
     "HashingEmbedder",
