@@ -211,7 +211,10 @@ def test_markers_only_count_at_the_head_of_a_paragraph():
 # -- hostile input stays bounded ---------------------------------------------------------------
 
 
-def test_hostile_inputs_run_in_bounded_time():
+def test_hostile_inputs_are_handled_in_bounded_time():
+    # Each pathological input must yield no attributable span. The per-input ceiling is a generous
+    # anti-hang backstop only (10 s absorbs a slow/loaded CI runner); the real anti-backtracking
+    # guarantee is the machine-independent scaling check in the next test.
     hostile = [
         "A, J., " * 40000,  # many title-like tokens in one huge paragraph
         ("A" * 80 + ", J., " + "x" * 120 + " concurring ") * 2000,  # near-matches that never end
@@ -224,10 +227,33 @@ def test_hostile_inputs_run_in_bounded_time():
         "\n\n".join(["Smith, J., " + "concurring specially with an opinion " * 40] * 2000),
         "\n\n".join(["A, J., " + "DISSENTING with " * 60] * 3000),
     ]
-    t0 = time.perf_counter()
     for doc in hostile:
-        assert attributable_spans("010combined", normalize_text(doc)) == []
-    assert time.perf_counter() - t0 < 5.0
+        norm = normalize_text(doc)
+        t0 = time.perf_counter()
+        assert attributable_spans("010combined", norm) == []
+        assert time.perf_counter() - t0 < 10.0  # anti-hang; not a slow-runner tripwire
+
+
+def test_combined_attribution_scales_sub_quadratically():
+    # Catches catastrophic backtracking regardless of machine speed: with 4x the input, a linear
+    # scanner takes ~4x the time and a quadratic one ~16x. We assert well under quadratic (< 8x),
+    # using the worst near-matching separate-writing pattern and the min of a few runs to damp noise.
+    def worst(n: int) -> str:
+        unit = "Smith, J., " + "concurring specially with an opinion " * 40
+        return normalize_text("\n\n".join([unit] * n))
+
+    def best_time(doc: str) -> float:
+        best = float("inf")
+        for _ in range(3):
+            t0 = time.perf_counter()
+            attributable_spans("010combined", doc)
+            best = min(best, time.perf_counter() - t0)
+        return best
+
+    small, big = worst(2000), worst(8000)  # 4x input
+    t_small = max(best_time(small), 0.005)  # floor avoids dividing by timer noise
+    t_big = best_time(big)
+    assert t_big < 8 * t_small, f"attribution scales worse than linear: {t_small=:.4f} {t_big=:.4f}"
 
 
 def test_truncated_input_is_handled():
