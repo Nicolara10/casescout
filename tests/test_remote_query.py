@@ -220,7 +220,20 @@ def test_negative_treatment_uses_fixed_phrases_and_public_id():
         "quashed",
     ):
         assert f'"{phrase}"' in q.render()
-    assert len(NEGATIVE_TREATMENT_PHRASES) == 15
+    assert len(NEGATIVE_TREATMENT_PHRASES) == 29
+    # CourtListener does not stem: every inflection must be in the query
+    for phrase in (
+        "overrules",
+        "overruling",
+        "recedes from",
+        "receding from",
+        "abrogating",
+        "disapproving",
+        "quashing",
+        "vacating",
+        "reversing",
+    ):
+        assert f'"{phrase}"' in q.render()
     for bad in [0, -1, "5", True, None]:
         with pytest.raises(InvalidRemoteQuery):
             RemoteQuery.negative_treatment(bad)  # type: ignore[arg-type]

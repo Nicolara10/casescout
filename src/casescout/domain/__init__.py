@@ -21,6 +21,7 @@ from casescout.domain.enums import (
 from casescout.domain.issues import Forum, Issue, IssueSummary
 from casescout.domain.results import (
     DISCLAIMER,
+    GOOD_LAW_CAUTION,
     BindingAssessment,
     GoodLawSignal,
     RankedCase,
@@ -35,6 +36,7 @@ from casescout.domain.vocab import TermId, VocabTerm, get_vocab, load_vocab
 
 __all__ = [
     "DISCLAIMER",
+    "GOOD_LAW_CAUTION",
     "REPORTERS",
     "BasisCode",
     "BindingAssessment",

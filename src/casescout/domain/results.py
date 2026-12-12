@@ -26,6 +26,9 @@ DISCLAIMER: Final = (
     "before relying on it."
 )
 
+# §12.3: attached to every good-law signal; the type admits no other text.
+GOOD_LAW_CAUTION: Final = "Heuristic; not a citator. Verify with Shepard's/KeyCite."
+
 
 class StanceResult(DomainModel):
     """Internal classifier output. ``rationale`` is LLM free text: INTERNAL ONLY (trace and
@@ -49,6 +52,7 @@ class GoodLawSignal(DomainModel):
     status: GoodLawStatus
     evidence: list[SourceSpan] = Field(default_factory=list)
     method: Literal["heuristic-v1"] = "heuristic-v1"
+    caution: Literal[GOOD_LAW_CAUTION] = GOOD_LAW_CAUTION  # type: ignore[valid-type]  # fixed text
 
 
 class RankedCase(DomainModel):

@@ -24,7 +24,9 @@ import casescout.retrieval
 import casescout.store
 from test_domain_boundaries import BEYOND_TOP_LEVEL, DYNAMIC_NON_LITERAL, _imported_modules
 
-ML_LIBS = frozenset({"chromadb", "sentence_transformers", "torch", "numpy", "transformers"})
+ML_LIBS = frozenset(
+    {"chromadb", "sentence_transformers", "torch", "numpy", "scipy", "transformers"}
+)
 SRC = Path(casescout.store.__file__).parent.parent.parent
 STORE_FILES = sorted(Path(casescout.store.__file__).parent.rglob("*.py"))
 INGEST_FILES = sorted(Path(casescout.ingest.__file__).parent.rglob("*.py"))

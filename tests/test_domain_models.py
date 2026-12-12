@@ -12,6 +12,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from casescout.domain import (
     DISCLAIMER,
+    GOOD_LAW_CAUTION,
     BasisCode,
     BindingAssessment,
     BindingStatus,
@@ -762,6 +763,19 @@ def test_research_response_roundtrip_and_defaults():
     assert isinstance(full.statutes[0], FederalStatute)
     assert isinstance(full.statutes[1], CitedStatuteRef)
     assert full.unclassified_candidates[0].url.endswith("/99/")
+
+
+def test_good_law_caution_is_fixed_and_cannot_be_overridden():
+    signal = GoodLawSignal(status=GoodLawStatus.UNKNOWN)
+    assert signal.caution == GOOD_LAW_CAUTION
+    assert signal.caution == "Heuristic; not a citator. Verify with Shepard's/KeyCite."
+    data = signal.model_dump()
+    assert data["caution"] == GOOD_LAW_CAUTION
+    assert GoodLawSignal.model_validate(data).caution == GOOD_LAW_CAUTION
+    with pytest.raises(ValidationError):
+        GoodLawSignal.model_validate({**data, "caution": "This case is good law."})
+    with pytest.raises(ValidationError):
+        GoodLawSignal(status=GoodLawStatus.UNKNOWN, caution="")
 
 
 def test_disclaimer_cannot_be_overridden():

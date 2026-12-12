@@ -32,22 +32,37 @@ MAX_TERMS = 8
 MAX_COURTS = 20
 MAX_SEED_LENGTH = 500
 
-# §12.3 phrase list. Fixed: never extended from user or case text.
+# §12.3 phrase list. Fixed: never extended from user or case text. CourtListener phrase search does
+# not stem, so each verb is listed in every inflection courts use ("overruling", "receding from").
 NEGATIVE_TREATMENT_PHRASES: tuple[str, ...] = (
     "overrule",
+    "overrules",
     "overruled",
+    "overruling",
     "recede from",
+    "recedes from",
     "receded from",
+    "receding from",
     "abrogate",
+    "abrogates",
     "abrogated",
+    "abrogating",
     "disapprove",
+    "disapproves",
     "disapproved",
+    "disapproving",
     "quash",
+    "quashes",
     "quashed",
+    "quashing",
     "vacate",
+    "vacates",
     "vacated",
+    "vacating",
     "reverse",
+    "reverses",
     "reversed",
+    "reversing",
     "superseded by statute",
 )
 
