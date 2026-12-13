@@ -446,7 +446,7 @@ def test_a_missing_front_end_file_fails_app_creation_loudly(tmp_path):
         load_assets(tmp_path)
 
 
-def test_no_compare_endpoint_yet(client):
+def test_compare_off_by_default(client):
     assert client.post("/compare", json={"situation": "x"}).status_code == 404
 
 

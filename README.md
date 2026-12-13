@@ -50,6 +50,8 @@ Use `.env.example` as a template. Put secrets in `.env`, which Git ignores; neve
 - `CASESCOUT_VECTOR_STORE`: `chroma` (default, persistent) or `memory` (not persisted).
 - `CASESCOUT_METADATA_DB_PATH`, `CASESCOUT_CHROMA_PATH`: Override the corpus SQLite and Chroma locations.
 - `CASESCOUT_REMOTE_SEARCH_ENABLED`: Live CourtListener search at query time is off by default (`false`).
+- `CASESCOUT_ENABLE_COMPARE`: Registers `POST /compare` (CaseScout vs a naive RAG baseline, failure counts only). Off by default; the route is a 404 when off.
+- `CASESCOUT_BASELINE_TOP_K`, `CASESCOUT_BASELINE_MAX_TOKENS`: The baseline's retrieval size (10) and output cap (2048).
 - `CASESCOUT_CL_PER_MINUTE`: CourtListener requests allowed per minute.
 - `CASESCOUT_CL_PER_HOUR`: CourtListener requests allowed per hour.
 - `CASESCOUT_CL_PER_DAY`: CourtListener requests allowed per day.

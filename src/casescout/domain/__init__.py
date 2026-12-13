@@ -3,6 +3,17 @@
 from casescout.domain.base import TemplateText
 from casescout.domain.cases import Case, Chunk, Citation, Opinion, cluster_url
 from casescout.domain.citations import REPORTERS, CitationKey
+from casescout.domain.compare import (
+    FABRICATED_CATEGORIES,
+    REDACTED_PLACEHOLDER,
+    BaselineRedaction,
+    BaselineReport,
+    BaselineStance,
+    BaselineVerifiedItem,
+    CompareResult,
+    FailureCategory,
+    check_report_shape,
+)
 from casescout.domain.courts import CourtEntry, CourtInfo, get_courts
 from casescout.domain.enums import (
     BasisCode,
@@ -57,7 +68,16 @@ __all__ = [
     "CourtInfo",
     "CourtLevel",
     "CourtSystem",
+    "FABRICATED_CATEGORIES",
+    "REDACTED_PLACEHOLDER",
+    "BaselineRedaction",
+    "BaselineReport",
+    "BaselineStance",
+    "BaselineVerifiedItem",
+    "CompareResult",
+    "FailureCategory",
     "FederalStatute",
+    "check_report_shape",
     "Forum",
     "GoodLawSignal",
     "GoodLawStatus",

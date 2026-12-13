@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     # API (Step 14): concurrent /research runs allowed in flight; more get an immediate 429.
     api_max_concurrent_research: int = Field(2, ge=1, le=64)
 
+    # Step 16: ``POST /compare`` (CaseScout vs a naive RAG baseline) is NOT registered unless this
+    # is set, so it is a 404 by default. A compare run costs about twice the model work.
+    enable_compare: bool = False
+    baseline_top_k: int = Field(10, ge=1, le=20)  # chunks the baseline retrieves (semantic only)
+    baseline_max_tokens: int = Field(2048, ge=64, le=8192)  # output cap for its single call
+
     # CourtListener budget (free tier: 5/min, 50/hr, 125/day; Citation Lookup 60 citations/min).
     cl_per_minute: int = Field(5, ge=1)
     cl_per_hour: int = Field(50, ge=1)

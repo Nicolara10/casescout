@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import TYPE_CHECKING
 
 from casescout.agent import BudgetLimits, ResearchAgent
 from casescout.agent.agent import MAX_TREATMENT_OPINIONS
@@ -32,6 +33,9 @@ from casescout.retrieval import HybridRetriever, RemoteHit, RemoteSearch, Search
 from casescout.sources import CourtListenerClient, GovinfoClient, Priority, RemoteQuery, SourceError
 from casescout.sources.factory import build_courtlistener_client, build_govinfo_client
 from casescout.store import Embedder, MetadataStore, VectorStore
+
+if TYPE_CHECKING:  # annotation only: the real import is lazy (see ``build_compare_engine``)
+    from casescout.evals import CompareEngine
 
 log = logging.getLogger(__name__)
 
@@ -144,6 +148,10 @@ class AgentRuntime:
     store: MetadataStore
     courtlistener: CourtListenerClient
     govinfo: GovinfoClient
+    # Shared with the baseline (``build_compare_engine``): the SAME corpus, embedder and provider.
+    provider: LLMProvider
+    embedder: Embedder
+    vectors: VectorStore
 
     def close(self) -> None:
         self.courtlistener.close()
@@ -222,4 +230,31 @@ def build_research_agent(
         plan_max_tokens=settings.llm_max_tokens,
         stance_max_tokens=settings.llm_max_tokens,
     )
-    return AgentRuntime(agent, store, cl, gov)
+    return AgentRuntime(agent, store, cl, gov, provider, embedder, vectors)
+
+
+def build_compare_engine(settings: Settings, runtime: AgentRuntime) -> CompareEngine:
+    """``/compare``: the real agent plus a ``BaselineRAG`` over the SAME store, vectors, embedder
+    and (``max_retries=0``) provider, so the contrast is on the pipeline, not the corpus. The
+    baseline's one call is metered by a one-call ledger (``evals.baseline.default_limits``).
+
+    ``casescout.evals`` is imported here, not at module top, so an app with ``/compare`` off never
+    loads it."""
+    from casescout.evals import BaselineRAG, CompareEngine
+    from casescout.evals.baseline import default_limits
+
+    limits = budget_limits(settings)
+    baseline = BaselineRAG(
+        runtime.store,
+        runtime.vectors,
+        runtime.embedder,
+        runtime.provider,
+        top_k=settings.baseline_top_k,
+        max_tokens=settings.baseline_max_tokens,
+        limits=default_limits(
+            settings.baseline_max_tokens,
+            llm_input_tokens=limits.llm_input_tokens,
+            wall_clock_seconds=limits.wall_clock_seconds,
+        ),
+    )
+    return CompareEngine(runtime.agent, baseline, runtime.store)

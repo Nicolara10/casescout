@@ -49,9 +49,14 @@ from casescout.api.logs import configure_api_logging, describe_text, request_id_
 from casescout.api.middleware import BodyTooLarge, HardeningMiddleware
 from casescout.api.models import MAX_BODY_BYTES, ResearchBody
 from casescout.api.static import load_assets
-from casescout.composition import build_research_agent
+from casescout.composition import build_compare_engine, build_research_agent
 from casescout.config import Settings
-from casescout.domain import REQUEST_ID_PATTERN, ResearchResponse
+from casescout.domain import (
+    REQUEST_ID_PATTERN,
+    CompareResult,
+    ResearchResponse,
+    check_report_shape,
+)
 from casescout.sources.budget import (
     CL_API,
     CL_LOOKUP,
@@ -95,6 +100,10 @@ class Researcher(Protocol):
     def run(self, request: ResearchRequest) -> ResearchResponse: ...
 
 
+class Comparer(Protocol):
+    def run(self, request: ResearchRequest) -> CompareResult: ...
+
+
 class CorpusInfo(Protocol):
     def count_cases(self) -> int: ...
     def corpus_as_of(self) -> datetime | None: ...
@@ -112,6 +121,8 @@ class ApiDeps:
     corpus: CorpusInfo
     budget: BudgetInfo
     close: Callable[[], None] | None = None
+    # Only built (and only used) when ``Settings.enable_compare`` is set.
+    comparer: Comparer | None = None
 
 
 def build_deps(settings: Settings) -> ApiDeps:
@@ -128,6 +139,7 @@ def build_deps(settings: Settings) -> ApiDeps:
         corpus=runtime.store,
         budget=ApiBudget(settings.api_budget_file, budget_limits_from(settings)),
         close=runtime.close,
+        comparer=build_compare_engine(settings, runtime) if settings.enable_compare else None,
     )
 
 
@@ -158,7 +170,8 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
     # Added first = inner: a rejected Host still gets the security headers from the outer one.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
     app.add_middleware(HardeningMiddleware, max_body_bytes=MAX_BODY_BYTES)
-    # Each /research holds a worker thread for up to ~120 s: cap them, refuse the rest at once.
+    # Each /research holds a worker thread for up to ~120 s: cap them, refuse the rest at once. A
+    # /compare slot can be held longer: ~120 s (agent) plus one baseline LLM call (its timeout).
     research_slots = asyncio.Semaphore(settings.api_max_concurrent_research)
 
     def get_deps(request: Request) -> ApiDeps:
@@ -256,6 +269,66 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
                     "opposing": len(result.opposing),
                     "notices": len(result.notices),
                     "usage": result.usage.model_dump(),
+                }
+            },
+        )
+        return result
+
+    # -- /compare: REGISTERED ONLY when the operator enables it (else the route does not exist) ---
+
+    if settings.enable_compare:
+
+        @app.post("/compare", response_model=CompareResult)
+        async def compare(body: ResearchBody, request: Request) -> CompareResult:
+            current = get_deps(request)
+            if current.comparer is None:  # enabled but not wired: fail closed, say nothing
+                raise ApiProblem(INTERNAL)
+            # A compare run is two engines' worth of work: it takes one of the SAME /research slots.
+            if research_slots.locked():
+                log.warning("compare_busy")
+                raise ApiProblem(TOO_MANY_REQUESTS, headers={"Retry-After": RETRY_AFTER_BUSY})
+            await research_slots.acquire()
+            try:
+                return await _run_compare(current.comparer, body)
+            finally:
+                research_slots.release()
+
+    async def _run_compare(comparer: Comparer, body: ResearchBody) -> CompareResult:
+        log.info(
+            "compare_start",
+            extra={
+                "fields": {
+                    "situation": describe_text(body.situation),
+                    "side": describe_text(body.side),
+                }
+            },
+        )
+        try:
+            result = await run_in_threadpool(
+                comparer.run,
+                ResearchRequest(situation=body.situation, side=body.side.strip() or None),
+            )
+            # The last gate: no baseline free text can leave. (The engine already checked that
+            # verified items are store text; this re-checks the shape for any ``Comparer``.)
+            check_report_shape(result.baseline)
+        except Exception as exc:
+            problem = problem_for(exc)
+            log.warning(
+                "compare_failed",
+                extra={"fields": {"error": type(exc).__name__, "status": problem.spec.status}},
+            )
+            raise problem from None
+        request_id_var.set(result.casescout.request_id)
+        base = result.baseline
+        log.info(
+            "compare_done",
+            extra={
+                "fields": {
+                    "supporting": len(result.casescout.supporting),
+                    "opposing": len(result.casescout.opposing),
+                    "baseline_total": base.items_total,
+                    "baseline_verified": len(base.verified),
+                    "baseline_failures": {k.value: v for k, v in base.failure_counts.items()},
                 }
             },
         )

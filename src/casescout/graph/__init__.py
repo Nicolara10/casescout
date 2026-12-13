@@ -12,7 +12,11 @@ from casescout.graph.builder import (
     build_local_edges,
 )
 from casescout.graph.expand import FilterPredicate, expand
-from casescout.graph.extract import extract_citation_keys, extract_cited_clusters
+from casescout.graph.extract import (
+    extract_citation_groups,
+    extract_citation_keys,
+    extract_cited_clusters,
+)
 from casescout.graph.goodlaw import (
     FakeNegativeTreatmentSearch,
     GoodLawChecker,
@@ -36,6 +40,7 @@ __all__ = [
     "build_local_edges",
     "court_can_overrule",
     "expand",
+    "extract_citation_groups",
     "extract_citation_keys",
     "extract_cited_clusters",
 ]

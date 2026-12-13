@@ -35,14 +35,26 @@ CitationTuple = tuple[str, str, str]
 
 def extract_citation_keys(text: str) -> set[CitationTuple]:
     """Normalized ``(volume, reporter, page)`` of every full case citation in ``text``."""
+    return set().union(*extract_citation_groups(text))
+
+
+def extract_citation_groups(text: str) -> list[frozenset[CitationTuple]]:
+    """One group per full case citation in ``text``, in order and de-duplicated. A group holds the
+    citation's alternative normalized keys (eyecite may read one reporter spelling as several
+    editions): the citation is real if ANY of its keys is. Lets a caller tell "every citation in
+    this string resolves" from "some citation in it does"."""
     from eyecite import get_citations  # lazy: eyecite loads its reporter database on import
     from eyecite.models import FullCaseCitation
 
-    keys: set[CitationTuple] = set()
+    groups: list[frozenset[CitationTuple]] = []
     for window in _windows(text[:MAX_TEXT_CHARS]):
         for cite in get_citations(window):
+            keys: set[CitationTuple] = set()
             _add_keys(keys, cite, FullCaseCitation)
-    return keys
+            group = frozenset(keys)
+            if group and group not in groups:
+                groups.append(group)
+    return groups
 
 
 def _windows(text: str) -> Iterator[str]:
