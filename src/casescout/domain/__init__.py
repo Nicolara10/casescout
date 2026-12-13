@@ -6,12 +6,14 @@ from casescout.domain.citations import REPORTERS, CitationKey
 from casescout.domain.compare import (
     FABRICATED_CATEGORIES,
     REDACTED_PLACEHOLDER,
+    SUB_CATEGORY_PARENT,
     BaselineRedaction,
     BaselineReport,
     BaselineStance,
     BaselineVerifiedItem,
     CompareResult,
     FailureCategory,
+    SubCategory,
     check_report_shape,
 )
 from casescout.domain.courts import CourtEntry, CourtInfo, get_courts
@@ -76,6 +78,8 @@ __all__ = [
     "BaselineVerifiedItem",
     "CompareResult",
     "FailureCategory",
+    "SUB_CATEGORY_PARENT",
+    "SubCategory",
     "FederalStatute",
     "check_report_shape",
     "Forum",

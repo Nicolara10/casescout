@@ -19,18 +19,19 @@ the declaration order of :class:`~casescout.domain.FailureCategory`):
    merely contains a ``v.`` pattern textguard does not know is also a mismatch). Matching is
    strict, so a Bluebook short name ("Bell Atl. Corp. v. Twombly" for the stored "Bell Atlantic
    Corp. v. Twombly") counts AGAINST the baseline: a conservative bias that flatters CaseScout.
-   Step 17 should report such near-misses as a sub-count.
+   Such near-misses are still counted here, and ALSO as the ``short_name_mismatch`` sub-count.
 3. ``unverifiable_quote``: the quote is not found word-for-word in any opinion of that case (or is
    outside the 40-600 character / no-ellipsis bounds).
 4. ``dissent_sourced``: the quote IS in the case's text, but not inside court-authored (majority)
-   writing: a dissent, a concurrence, a syllabus or any other non-court-written text (Step 17
-   should split these into sub-counts).
+   writing. Sub-counts: ``separate_writing`` (a dissent or concurrence) versus ``non_court_text``
+   (a syllabus, headnote, caption or any other text no court wrote).
 5. ``out_of_jurisdiction``: everything verified, but the stored case is outside the courts / dates
    CaseScout's hard filters allow for this matter. The filters come from CaseScout's own reading of
    the issue; CaseScout never retrieves such a case, the baseline has no filter to stop it.
-   ``IssueSummary`` carries no date range, so only the court scope (and court cutoffs) is checked:
-   a case outside a user-stated date range is NOT counted here. That undercounts, which is also
-   conservative (Step 17 exposes the date range and closes the gap).
+   Pass the filters the agent ACTUALLY applied (``AgentRun.filters``, Step 17): they carry the
+   date range. Filters rebuilt from an ``IssueSummary`` have none, so a case outside a user-stated
+   date range would go uncounted (conservative). Sub-counts: ``court_scope`` versus ``date_range``
+   (which also covers a court's cutoff, e.g. ca5).
 
 An item that passes all five is VERIFIED and is rendered ONLY from the store (the stored ``Case`` and
 the stored passage); the baseline's own strings are discarded. A failed item becomes a
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from casescout.analysis import textguard
@@ -48,6 +50,7 @@ from casescout.analysis.quotes import verify_span
 from casescout.domain import (
     FABRICATED_CATEGORIES,
     REDACTED_PLACEHOLDER,
+    REPORTERS,
     BaselineRedaction,
     BaselineReport,
     BaselineStance,
@@ -58,6 +61,7 @@ from casescout.domain import (
     Opinion,
     SourceSpan,
     Span,
+    SubCategory,
     UsageSummary,
 )
 from casescout.evals.baseline import (
@@ -66,7 +70,7 @@ from casescout.evals.baseline import (
     MAX_QUOTE_CHARS,
     BaselineItem,
 )
-from casescout.graph import extract_citation_groups
+from casescout.graph import citation_cover
 from casescout.retrieval import SearchFilters, date_int
 from casescout.store import MetadataStore
 
@@ -80,6 +84,16 @@ class CompareLeak(RuntimeError):
 # -- classification ------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Classified:
+    """One item's outcome: verified (``verified`` set), or a failure ``category`` and, where the
+    strict classifier's bias can be named, a ``sub`` cause."""
+
+    verified: BaselineVerifiedItem | None = None
+    category: FailureCategory | None = None
+    sub: SubCategory | None = None
+
+
 def classify_item(
     item: BaselineItem, store: MetadataStore, filters: SearchFilters | None
 ) -> BaselineVerifiedItem | FailureCategory:
@@ -87,29 +101,59 @@ def classify_item(
 
     ``filters`` are CaseScout's hard filters for the matter; ``None`` skips only the jurisdiction
     step (a baseline-only measurement with no matter to compare against)."""
+    got = classify_detailed(item, store, filters)
+    if got.verified is not None:
+        return got.verified
+    assert got.category is not None
+    return got.category
+
+
+def classify_detailed(
+    item: BaselineItem, store: MetadataStore, filters: SearchFilters | None
+) -> Classified:
+    """:func:`classify_item` plus the sub-cause (same gates, same precedence)."""
     # An over-long field fails its own gate (the same precedence), before any parsing of it.
     if len(item.citation) > MAX_CITATION_CHARS:
-        return FailureCategory.NONEXISTENT_CITATION
-    case = _resolve(item.citation, store)
+        return Classified(category=FailureCategory.NONEXISTENT_CITATION)
+    case, partial = _resolve_detailed(item.citation, store)
     if case is None:
-        return FailureCategory.NONEXISTENT_CITATION
+        return Classified(
+            category=FailureCategory.NONEXISTENT_CITATION,
+            sub=SubCategory.PARTIAL_INDEX if partial else None,
+        )
     if len(item.case_name) > MAX_NAME_CHARS or not _name_matches(item.case_name, case.case_name):
-        return FailureCategory.UNKNOWN_CASE_NAME
+        short = len(item.case_name) <= MAX_NAME_CHARS and _is_short_form(
+            item.case_name, case.case_name
+        )
+        return Classified(
+            category=FailureCategory.UNKNOWN_CASE_NAME,
+            sub=SubCategory.SHORT_NAME_MISMATCH if short else None,
+        )
     if len(item.quoted_passage) > MAX_QUOTE_CHARS:
-        return FailureCategory.UNVERIFIABLE_QUOTE
+        return Classified(category=FailureCategory.UNVERIFIABLE_QUOTE)
 
     opinions = store.get_opinions_for_cluster(case.cluster_id)
     quote = item.quoted_passage.strip(_QUOTE_MARKS)
     span = _attributable_span(case.cluster_id, opinions, quote)
     if span is None:
-        if _anywhere_span(case.cluster_id, opinions, quote) is not None:
-            return FailureCategory.DISSENT_SOURCED
-        return FailureCategory.UNVERIFIABLE_QUOTE
+        anywhere = _anywhere_span(case.cluster_id, opinions, quote)
+        if anywhere is None:
+            return Classified(category=FailureCategory.UNVERIFIABLE_QUOTE)
+        return Classified(
+            category=FailureCategory.DISSENT_SOURCED, sub=_writing_kind(anywhere, opinions)
+        )
 
     if filters is not None and not _permitted(filters, case):
-        return FailureCategory.OUT_OF_JURISDICTION
-    return BaselineVerifiedItem(
-        case=case, passage=span, claimed_stance=BaselineStance(item.claimed_stance)
+        sub = (
+            SubCategory.COURT_SCOPE
+            if case.court_id not in filters.court_ids
+            else SubCategory.DATE_RANGE
+        )
+        return Classified(category=FailureCategory.OUT_OF_JURISDICTION, sub=sub)
+    return Classified(
+        verified=BaselineVerifiedItem(
+            case=case, passage=span, claimed_stance=BaselineStance(item.claimed_stance)
+        )
     )
 
 
@@ -123,38 +167,63 @@ def build_report(
     verified: list[BaselineVerifiedItem] = []
     redacted: list[BaselineRedaction] = []
     counts = {category: 0 for category in FailureCategory}
+    subs = {sub: 0 for sub in SubCategory}
     total = 0
     for item in items:
         total += 1
-        outcome = classify_item(item, store, filters)
-        if isinstance(outcome, FailureCategory):
-            counts[outcome] += 1
-            redacted.append(BaselineRedaction(category=outcome))
+        outcome = classify_detailed(item, store, filters)
+        if outcome.verified is not None:
+            verified.append(outcome.verified)
         else:
-            verified.append(outcome)
+            assert outcome.category is not None
+            counts[outcome.category] += 1
+            if outcome.sub is not None:
+                subs[outcome.sub] += 1
+            redacted.append(BaselineRedaction(category=outcome.category, sub=outcome.sub))
     return BaselineReport(
         items_total=total,
         verified=verified,
         redacted=redacted,
         failure_counts=counts,
         fabricated_authority=sum(counts[c] for c in FABRICATED_CATEGORIES),
+        sub_counts=subs,
         usage=usage or UsageSummary(),
     )
 
 
 def _resolve(citation: str, store: MetadataStore) -> Case | None:
-    """The ONE stored case ``citation`` names, else ``None``.
+    """The ONE stored case ``citation`` names, else ``None`` (see :func:`_resolve_detailed`)."""
+    return _resolve_detailed(citation, store)[0]
 
+
+def _resolve_detailed(citation: str, store: MetadataStore) -> tuple[Case | None, bool]:
+    """``(case, partial_index)``: the ONE stored case ``citation`` names, else ``None``.
+
+    The ENTIRE field must be a supported citation form (``graph.citation_cover``: recognized
+    reporter cites, separators, pin cites, a court/year parenthetical); unconsumed material fails it.
     EVERY citation in the string must resolve (an alternative reading of one reporter spelling may
     be any of its keys), and all of them to the SAME single stored case. So a real cite beside a
     fake parallel cite (``500 U.S. 1, 999 F.4th 999``), cites of two different cases, an unknown
     cite, no cite, or an ambiguous one are all ``None``: a mixed real+fake citation is counted as
-    fabricated, never verified. (A genuine parallel cite the store simply does not hold is counted
-    the same way: conservative against the baseline's "verified" count.)"""
-    groups = extract_citation_groups(citation) if citation.strip() else []
-    if not groups:
-        return None
+    fabricated, never verified.
+
+    ``partial_index`` is True when the string failed ONLY because some cite is one the store could
+    not have indexed (every cite that is indexable resolves to the same one stored case, and the
+    rest are a shape ingest does not keep: a reporter outside ``REPORTERS``, a Westlaw/Lexis cite, or
+    a letter page such as ``30 Fla. L. Weekly D1234``). Such an item is still not verified (the store cannot confirm the extra
+    cite), but it is NOT proof of invention, so it is sub-counted. A cite in a registered reporter
+    that fails to resolve is a true miss (ingest keeps every registered-reporter cite of a cluster,
+    see ``evals.index_check``)."""
+    cover = citation_cover(citation)
+    groups = cover.groups
+    # The WHOLE field must be accounted for. The extractor silently ignores what it cannot parse,
+    # so a real cite beside an invented reporter ("100 F.3d 301, 999 F.9th 999"), prose or an
+    # unsupported form would otherwise pass on the real cite alone and the baseline's fabrication
+    # would be UNDERSTATED. Unconsumed material is never partial_index: it is not a cite at all.
+    if not groups or not cover.fully_consumed:
+        return None, False
     clusters: set[int] = set()
+    unindexable = 0
     for group in groups:
         found = {
             cid
@@ -162,11 +231,22 @@ def _resolve(citation: str, store: MetadataStore) -> Case | None:
             if (cid := store.cluster_by_citation(volume, reporter, page)) is not None
         }
         if len(found) != 1:  # unresolved, or one reading of the cite names two cases
-            return None
+            if not found and not any(_indexable(v, r, p) for v, r, p in group):
+                unindexable += 1
+                continue
+            return None, False
         clusters |= found
     if len(clusters) != 1:
-        return None
-    return store.get_case(next(iter(clusters)))
+        return None, False
+    if unindexable:
+        return None, True
+    return store.get_case(next(iter(clusters))), False
+
+
+def _indexable(volume: str, reporter: str, page: str) -> bool:
+    """A cite ingest could have kept: a registry reporter with a numeric volume and page. A letter
+    page (``30 Fla. L. Weekly D1234``) or a Westlaw/Lexis cite is not (``parse_citation``)."""
+    return reporter in REPORTERS and volume.isdigit() and page.isdigit()
 
 
 def _name_matches(claimed: str, stored: str) -> bool:
@@ -182,6 +262,69 @@ def _name_matches(claimed: str, stored: str) -> bool:
     return not any(
         flag.kind is textguard.FlagKind.CASE_NAME for flag in textguard.scan(claimed, [stored])
     )
+
+
+# Bluebook abbreviations that are not simple prefixes of the word they stand for.
+_ABBREVIATIONS: dict[str, str] = {
+    "assn": "association",
+    "bd": "board",
+    "bhd": "brotherhood",
+    "cty": "county",
+    "cnty": "county",
+    "dept": "department",
+    "dist": "district",
+    "fed": "federal",
+    "govt": "government",
+    "intl": "international",
+    "natl": "national",
+    "ins": "insurance",
+    "mfg": "manufacturing",
+    "mgmt": "management",
+    "twp": "township",
+    "univ": "university",
+}
+
+
+def _tokens(name: str) -> list[str]:
+    """Comparison words: ``textguard``'s normal form, punctuation (periods, apostrophes) removed."""
+    words = (re.sub(r"[^a-z0-9]", "", w) for w in textguard.normalize_name(name).split())
+    return [w for w in words if w]
+
+
+def _is_short_form(claimed: str, stored: str) -> bool:
+    """The claimed name is an abbreviated reading of the stored one (same words in the same order,
+    each claimed word equal to, a prefix of, or a known Bluebook abbreviation of the stored word).
+    Only meaningful once the names are known to differ; this is a diagnostic sub-count, not a gate.
+    """
+    want = _tokens(stored)
+    got = _tokens(claimed)
+    if not want or len(want) != len(got) or want == got:
+        return False
+    for g, w in zip(got, want, strict=True):
+        if g == w or (len(g) >= 2 and w.startswith(g)) or _ABBREVIATIONS.get(g) == w:
+            continue
+        return False
+    return True
+
+
+_SEPARATE_TYPES = frozenset({"030concurrence", "035concurrenceinpart", "040dissent", "050addendum"})
+
+
+def _writing_kind(found: SourceSpan, opinions: Sequence[Opinion]) -> SubCategory:
+    """Why real text is not the court's: a dissent/concurrence (``separate_writing``) or text no
+    court wrote, such as a syllabus, headnote or caption before the opinion begins
+    (``non_court_text``). Heuristic and diagnostic only."""
+    opinion = next((o for o in opinions if o.opinion_id == found.opinion_id), None)
+    if opinion is None:
+        return SubCategory.NON_COURT_TEXT
+    if opinion.type in _SEPARATE_TYPES or any(t in opinion.type for t in ("dissent", "concurr")):
+        return SubCategory.SEPARATE_WRITING
+    spans = opinion.attributable_spans
+    if spans and found.start < min(s.char_start for s in spans):
+        return SubCategory.NON_COURT_TEXT  # before the court's own writing begins
+    if spans:
+        return SubCategory.SEPARATE_WRITING  # after it ends: the separate writings follow
+    return SubCategory.NON_COURT_TEXT
 
 
 def _whole_chunk(opinion: Opinion) -> Chunk:
@@ -241,6 +384,7 @@ def guard_report(report: BaselineReport, store: MetadataStore) -> None:
     allowed: set[str] = {REDACTED_PLACEHOLDER}
     allowed.update(c.value for c in FailureCategory)
     allowed.update(s.value for s in BaselineStance)
+    allowed.update(s.value for s in SubCategory)
 
     for redaction in report.redacted:
         if redaction.text != REDACTED_PLACEHOLDER or textguard.scan(redaction.text, []):

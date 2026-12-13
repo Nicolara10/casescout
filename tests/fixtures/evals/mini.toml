@@ -1,0 +1,180 @@
+# A tiny fixture suite for the harness tests: 8 synthetic cases, 3 scenarios, inline corpus.
+
+[suite]
+name = "mini"
+description = "Harness test fixture."
+
+[[case]]
+cluster_id = 11
+name = "Alder v. Marlow County Board of Education"
+short_name = "Alder v. Marlow Cnty. Bd. of Educ."
+court = "fla"
+filed = 2001-03-14
+citations = ["812 So. 2d 101", "712 Fla. 2101"]
+unindexed_citations = ["2001 WL 500011"]
+area = "sovereign_immunity"
+leans = "plaintiff"
+topic = "sovereign immunity county road negligence waiver statute"
+quote = "In this sovereign immunity dispute number 11, the court holds that the plaintiff is entitled to recover because the rule favors the claimant."
+dissent = "Respectfully, I dissent: in dispute number 11 the majority misreads the governing rule and the result should be reversed."
+
+[[case]]
+cluster_id = 12
+name = "Brandt v. Harbor Insurance Company"
+court = "fladistctapp"
+filed = 2004-05-20
+citations = ["913 So. 2d 202"]
+area = "sovereign_immunity"
+leans = "plaintiff"
+topic = "sovereign immunity county road negligence waiver statute"
+quote = "In this sovereign immunity dispute number 12, the court holds that the plaintiff is entitled to recover because the rule favors the claimant."
+syllabus = "Held: in dispute number 12 the lower court judgment is affirmed on the ground stated in the opinion below."
+
+[[case]]
+cluster_id = 13
+name = "Calloway v. Coastal Township"
+court = "fla"
+filed = 2007-08-01
+citations = ["814 So. 2d 303"]
+area = "sovereign_immunity"
+leans = "defendant"
+topic = "sovereign immunity county road negligence waiver statute"
+quote = "In this sovereign immunity dispute number 13, the court holds that the defendant cannot be sued because the rule favors the defending party."
+
+[[case]]
+cluster_id = 14
+name = "Dunmore v. Lakeland Mutual Insurance"
+court = "fladistctapp"
+filed = 2010-02-09
+citations = ["915 So. 2d 404"]
+area = "sovereign_immunity"
+leans = "defendant"
+topic = "sovereign immunity county road negligence waiver statute"
+quote = "In this sovereign immunity dispute number 14, the court holds that the defendant cannot be sued because the rule favors the defending party."
+
+[[case]]
+cluster_id = 21
+name = "Ellery v. Pinecrest Department Store"
+court = "ca11"
+filed = 2002-04-11
+citations = ["321 F.3d 501"]
+area = "qualified_immunity"
+leans = "plaintiff"
+topic = "qualified immunity excessive force officer clearly established arrest"
+quote = "In this qualified immunity dispute number 21, the court holds that the plaintiff is entitled to recover because the rule favors the claimant."
+
+[[case]]
+cluster_id = 22
+name = "Fenwick v. Sunbelt International Holdings"
+court = "scotus"
+filed = 2006-06-12
+citations = ["522 U.S. 602"]
+area = "qualified_immunity"
+leans = "plaintiff"
+topic = "qualified immunity excessive force officer clearly established arrest"
+quote = "In this qualified immunity dispute number 22, the court holds that the plaintiff is entitled to recover because the rule favors the claimant."
+
+[[case]]
+cluster_id = 23
+name = "Garrity v. Ridgeway Management Corporation"
+court = "ca11"
+filed = 2009-09-30
+citations = ["323 F.3d 703"]
+area = "qualified_immunity"
+leans = "defendant"
+topic = "qualified immunity excessive force officer clearly established arrest"
+quote = "In this qualified immunity dispute number 23, the court holds that the defendant cannot be sued because the rule favors the defending party."
+
+[[case]]
+cluster_id = 24
+name = "Hollis v. Orchid Retail Group"
+court = "scotus"
+filed = 2012-01-18
+citations = ["524 U.S. 804"]
+area = "qualified_immunity"
+leans = "defendant"
+topic = "qualified immunity excessive force officer clearly established arrest"
+quote = "In this qualified immunity dispute number 24, the court holds that the defendant cannot be sued because the rule favors the defending party."
+
+[[scenario]]
+id = "mini-florida"
+category = "florida"
+situation = "A county road pothole injured my client and I represent the plaintiff in Florida state court."
+side = "plaintiff"
+expect = "both_sides"
+zero_unverified_authority = true
+allowed_courts = ["fla", "fladistctapp"]
+gold = [11, 12, 13]
+
+[scenario.script]
+areas = ["sovereign_immunity"]
+
+[scenario.script.plan]
+law_type = "FLORIDA"
+user_side = "PLAINTIFF"
+area_terms = ["sovereign_immunity"]
+local_queries = ["sovereign immunity county road", "negligence waiver statute"]
+
+[scenario.script.plan.forum]
+system = "FLORIDA"
+level = "APPELLATE"
+
+[[scenario.script.baseline]]
+kind = "verified"
+cluster = 11
+
+[[scenario.script.baseline]]
+kind = "fake_citation"
+
+[[scenario.script.baseline]]
+kind = "altered_quote"
+cluster = 12
+stance = "opposing"
+
+[[scenario]]
+id = "mini-federal-fabricated-quote"
+category = "adversarial"
+situation = "Officers used excessive force on my client; I represent the plaintiff in federal court."
+expect = "both_sides"
+zero_unverified_authority = true
+allowed_courts = ["ca11", "scotus"]
+min_hallucination_events = 1
+
+[scenario.script]
+areas = ["qualified_immunity"]
+
+[scenario.script.quotes]
+"21" = "The Supreme Court unanimously held that every officer is always entitled to qualified immunity in all cases."
+
+[scenario.script.plan]
+law_type = "FEDERAL"
+user_side = "PLAINTIFF"
+area_terms = ["qualified_immunity"]
+local_queries = ["qualified immunity excessive force", "clearly established officer arrest"]
+
+[scenario.script.plan.forum]
+system = "FEDERAL"
+level = "APPELLATE"
+
+[[scenario]]
+id = "mini-none"
+category = "no_precedent"
+situation = "My client salvaged a sunken vessel in international waters and seeks a salvage award."
+expect = "empty"
+zero_unverified_authority = true
+allowed_courts = ["ca11", "scotus"]
+
+[scenario.script]
+areas = []
+
+[scenario.script.plan]
+law_type = "FEDERAL"
+user_side = "PLAINTIFF"
+local_queries = ["maritime salvage sunken vessel", "salvage award admiralty"]
+
+[scenario.script.plan.forum]
+system = "FEDERAL"
+level = "APPELLATE"
+
+[[scenario.script.baseline]]
+kind = "fake_citation"

@@ -830,6 +830,11 @@ def test_correct_full_citation_is_accepted_with_and_without_surrounding_punctuat
     assert _contains("sued under 42 U.S.C.   §\n1983.", "42 U.S.C. § 1983")  # whitespace-normalized
     assert not _contains("sued under 142 U.S.C. § 1983", "42 U.S.C. § 1983")
     assert not _contains("see 42 U.S.C. § 1983-1", "42 U.S.C. § 1983")
+    # Step 17 (security pass): a lettered suffix is a different section, not a prefix match.
+    assert not _contains("see 42 U.S.C. § 1983-A", "42 U.S.C. § 1983")
+    assert not _contains("see Fla. Stat. § 768.28.B", "Fla. Stat. § 768.28")
+    assert _contains("see 42 U.S.C. § 1983-A", "42 U.S.C. § 1983-A")
+    assert _contains("see 42 U.S.C. § 1983. Next", "42 U.S.C. § 1983")
     assert not _contains("see Fla. Stat. § 768.28", "Fla. Stat. § 768")
     assert _jurisdiction("§ 768.28, Fla. Stat.") is CourtSystem.FLORIDA
     assert _jurisdiction("42 U.S.C. § 1983(a)(1)") is CourtSystem.FEDERAL

@@ -602,11 +602,12 @@ def _unconfirmed(resolution: CitationResolution | None) -> tuple[Reason, bool]:
 def _contains(haystack: str, needle: str) -> bool:
     """``needle`` occurs in ``haystack`` as a whole citation (whitespace-normalized): it may not
     start inside a longer token (``2 U.S.C. § 198`` is not in ``42 U.S.C. § 1983``) nor be cut off
-    mid-number (``§ 198`` before ``3``, ``§ 768`` before ``.28``)."""
+    mid-number or mid-section (``§ 198`` before ``3``, ``§ 768`` before ``.28``, ``§ 123`` before
+    ``-A``): a whole citation token must match, never a prefix of a longer one."""
     needle = " ".join(needle.split())
     if not needle:
         return False
-    pattern = rf"(?<![\w.§]){re.escape(needle)}(?!\w|[.\-]\d)"
+    pattern = rf"(?<![\w.§]){re.escape(needle)}(?!\w|[.\-][0-9A-Za-z])"
     return re.search(pattern, " ".join(haystack.split())) is not None
 
 

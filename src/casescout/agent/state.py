@@ -20,10 +20,12 @@ from casescout.domain import (
     IssueSummary,
     NoticeCode,
     RankedCase,
+    ResearchResponse,
     StanceResult,
     UserSide,
 )
 from casescout.domain.issues import USER_INPUT_MAX_CHARS
+from casescout.retrieval import SearchFilters
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,19 @@ class Candidate:
     chunk_ids: tuple[str, ...] = ()  # best retrieved chunks first (relevance order)
 
 
+@dataclass(frozen=True, slots=True)
+class AgentRun:
+    """A finished run with what the agent actually applied (for evals; the API uses ``run``).
+
+    ``filters`` are the hard filters of the final plan: the real allowed courts and date range,
+    so a measurement need not re-derive them from the returned ``IssueSummary`` (which has no
+    date range). ``trace`` is numbers and fixed step names only."""
+
+    response: ResearchResponse
+    filters: SearchFilters
+    trace: tuple[StepEvent, ...] = ()
+
+
 @dataclass(slots=True)
 class ResearchState:
     request: ResearchRequest
@@ -70,6 +85,7 @@ class ResearchState:
     issue: Issue | None = None
     issue_summary: IssueSummary | None = None
     issue_hash: str = ""
+    filters: SearchFilters | None = None  # the hard filters of the LAST plan (what the run applied)
     iteration: int = 0
     queries_tried: list[str] = field(default_factory=list)
     candidates: dict[int, Candidate] = field(default_factory=dict)

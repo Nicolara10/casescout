@@ -41,6 +41,39 @@ class FailureCategory(StrEnum):
     OUT_OF_JURISDICTION = "out_of_jurisdiction"
 
 
+class SubCategory(StrEnum):
+    """A finer cause inside a :class:`FailureCategory`, so the known conservative biases of the
+    strict classifier are VISIBLE rather than folded into one number (Step 17):
+
+    * ``short_name_mismatch`` (of ``unknown_case_name``): the claimed name is an abbreviated
+      (Bluebook short-form) reading of the stored name, e.g. "Bell Atl. Corp. v. Twombly";
+    * ``partial_index`` (of ``nonexistent_citation``): the citation holds one stored case's cite
+      beside another cite the store cannot index (a reporter outside the registry, or a Westlaw/
+      Lexis cite), so that cite cannot be confirmed and the item is counted as nonexistent;
+    * ``separate_writing`` / ``non_court_text`` (of ``dissent_sourced``): the quote is real text
+      from a dissent or concurrence, versus a syllabus/headnote/caption or other text that no
+      court authored;
+    * ``court_scope`` / ``date_range`` (of ``out_of_jurisdiction``): outside the courts CaseScout
+      searched, versus outside the allowed dates (or a court's cutoff).
+    """
+
+    SHORT_NAME_MISMATCH = "short_name_mismatch"
+    PARTIAL_INDEX = "partial_index"
+    SEPARATE_WRITING = "separate_writing"
+    NON_COURT_TEXT = "non_court_text"
+    COURT_SCOPE = "court_scope"
+    DATE_RANGE = "date_range"
+
+
+SUB_CATEGORY_PARENT: Final = {
+    SubCategory.SHORT_NAME_MISMATCH: FailureCategory.UNKNOWN_CASE_NAME,
+    SubCategory.PARTIAL_INDEX: FailureCategory.NONEXISTENT_CITATION,
+    SubCategory.SEPARATE_WRITING: FailureCategory.DISSENT_SOURCED,
+    SubCategory.NON_COURT_TEXT: FailureCategory.DISSENT_SOURCED,
+    SubCategory.COURT_SCOPE: FailureCategory.OUT_OF_JURISDICTION,
+    SubCategory.DATE_RANGE: FailureCategory.OUT_OF_JURISDICTION,
+}
+
 # Invented authority: the cited case, its name or its quote does not exist as claimed. A
 # dissent-sourced quote is real text under the wrong writer, and an out-of-jurisdiction case is
 # real and verified but not one CaseScout would have kept; neither is "fabricated".
@@ -63,6 +96,7 @@ class BaselineStance(StrEnum):
 
 class BaselineRedaction(DomainModel):
     category: FailureCategory
+    sub: SubCategory | None = None  # an enum: no text rides along
     text: Literal[REDACTED_PLACEHOLDER] = REDACTED_PLACEHOLDER  # type: ignore[valid-type]
 
 
@@ -80,6 +114,9 @@ class BaselineReport(DomainModel):
     failure_counts: dict[FailureCategory, int]
     # Items in FABRICATED_CATEGORIES: the baseline's invented-authority tally.
     fabricated_authority: int = Field(ge=0)
+    # Sub-counts of the categories above (every sub-category present when set). They explain, never
+    # add to, ``failure_counts``: an item with a sub-cause is counted once, in its category.
+    sub_counts: dict[SubCategory, int] = Field(default_factory=dict)
     usage: UsageSummary = Field(default_factory=UsageSummary)
 
     @model_validator(mode="after")
@@ -97,6 +134,16 @@ class BaselineReport(DomainModel):
             raise ValueError("failure_counts must match the redacted items")
         if self.fabricated_authority != sum(self.failure_counts[c] for c in FABRICATED_CATEGORIES):
             raise ValueError("fabricated_authority must be the sum of the fabricated categories")
+        by_sub = {sub: 0 for sub in SubCategory}
+        for item in self.redacted:
+            if item.sub is not None:
+                if SUB_CATEGORY_PARENT[item.sub] is not item.category:
+                    raise ValueError("a sub-category does not belong to its category")
+                by_sub[item.sub] += 1
+        if self.sub_counts and self.sub_counts != by_sub:
+            raise ValueError("sub_counts must match the redacted items")
+        if not self.sub_counts and any(by_sub.values()):
+            raise ValueError("sub_counts must hold the redacted items' sub-categories")
         return self
 
 

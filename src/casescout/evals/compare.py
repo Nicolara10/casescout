@@ -9,16 +9,17 @@ placeholder per failed item. ``failures.guard_report`` re-checks that before it 
 The two runs are sequential: the agent keeps its own 120 s budget and the baseline is one metered
 call, so the worst case is bounded and no state is shared between threads.
 
-Date range note: ``IssueSummary`` (the returned form of the issue) carries no date range, so the
-filters rebuilt here are the court scope (and court cutoffs such as ca5); a user-stated date range
-that the agent applied is not re-applied to the baseline items.
+Filters: when the agent can report what it actually applied (``ResearchAgent.run_detailed``, Step
+17), the baseline is classified against THOSE filters, date range included. A researcher that only
+has ``run`` (a test double) falls back to ``filters_for`` over the returned ``IssueSummary``, which
+carries no date range, so that fallback checks the court scope (and court cutoffs) only.
 """
 
 from __future__ import annotations
 
 from typing import Protocol
 
-from casescout.agent import ResearchRequest
+from casescout.agent import AgentRun, ResearchRequest
 from casescout.domain import CompareResult, Issue, IssueSummary, ResearchResponse
 from casescout.evals.baseline import BaselineRAG
 from casescout.evals.failures import build_report, guard_report
@@ -44,8 +45,14 @@ class CompareEngine:
         self._store = store
 
     def run(self, request: ResearchRequest) -> CompareResult:
-        response = self._agent.run(request)
+        detailed = getattr(self._agent, "run_detailed", None)
+        if callable(detailed):
+            agent_run: AgentRun = detailed(request)
+            response, filters = agent_run.response, agent_run.filters
+        else:
+            response = self._agent.run(request)
+            filters = filters_for(response.issue)
         run = self._baseline.run(request.situation, request.side)
-        report = build_report(run.items, self._store, filters_for(response.issue), run.usage)
+        report = build_report(run.items, self._store, filters, run.usage)
         guard_report(report, self._store)
         return CompareResult(casescout=response, baseline=report)

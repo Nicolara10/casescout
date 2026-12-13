@@ -13,6 +13,8 @@ from casescout.graph.builder import (
 )
 from casescout.graph.expand import FilterPredicate, expand
 from casescout.graph.extract import (
+    CitationCover,
+    citation_cover,
     extract_citation_groups,
     extract_citation_keys,
     extract_cited_clusters,
@@ -40,6 +42,8 @@ __all__ = [
     "build_local_edges",
     "court_can_overrule",
     "expand",
+    "CitationCover",
+    "citation_cover",
     "extract_citation_groups",
     "extract_citation_keys",
     "extract_cited_clusters",

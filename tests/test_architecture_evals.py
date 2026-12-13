@@ -4,6 +4,9 @@
   ``composition``).
 * Only the composition root imports ``evals``.
 * Third-party: stdlib and pydantic. No heavy ML library at import time.
+* ``world.py`` (the eval harness's one wiring module) alone may also import ``composition`` (to
+  build the agent exactly as the product does) and ``httpx`` (the recording transport that keeps
+  every source request offline). ``evals/__init__`` never imports it eagerly.
 """
 
 from __future__ import annotations
@@ -33,25 +36,41 @@ ALLOWED_CASESCOUT = {
     "evals",
 }
 THIRD_PARTY = {"pydantic"}
+WORLD_EXTRA_CASESCOUT = {"composition"}
+WORLD_EXTRA_THIRD_PARTY = {"httpx"}
 ML_LIBS = {"chromadb", "sentence_transformers", "torch", "numpy", "scipy", "transformers"}
 
 
 def test_evals_files_are_discovered():
-    assert {"baseline.py", "failures.py", "compare.py"} <= {p.name for p in EVALS_FILES}
+    assert {
+        "baseline.py",
+        "failures.py",
+        "compare.py",
+        "suite.py",
+        "metrics.py",
+        "harness.py",
+        "report.py",
+        "world.py",
+        "index_check.py",
+        "__main__.py",
+    } <= {p.name for p in EVALS_FILES}
 
 
 @pytest.mark.parametrize("path", EVALS_FILES, ids=_rel)
 def test_evals_imports_only_allowed_packages(path):
     bad = []
+    is_world = path.name == "world.py"
+    allowed = ALLOWED_CASESCOUT | (WORLD_EXTRA_CASESCOUT if is_world else set())
+    third = THIRD_PARTY | (WORLD_EXTRA_THIRD_PARTY if is_world else set())
     for module in sorted(_imported_modules(path.read_text(), _package(path))):
         top = module.split(".")[0]
         if module in {BEYOND_TOP_LEVEL, DYNAMIC_NON_LITERAL}:
             bad.append(module)
         elif top == "casescout":
             parts = module.split(".")
-            if module != "casescout" and parts[1] not in ALLOWED_CASESCOUT:
+            if module != "casescout" and parts[1] not in allowed:
                 bad.append(module)
-        elif top not in sys.stdlib_module_names and top not in THIRD_PARTY:
+        elif top not in sys.stdlib_module_names and top not in third:
             bad.append(module)
     assert bad == []
 
@@ -112,3 +131,24 @@ def test_building_the_compare_engine_uses_the_shared_limits_helper(tmp_path):
         llm_input_tokens=settings.request_llm_input_tokens_budget,
         wall_clock_seconds=settings.request_wall_clock_seconds,
     )
+
+
+def test_importing_evals_does_not_load_the_world_or_composition():
+    code = (
+        "import sys, casescout.evals;"
+        "bad = [m for m in ('casescout.evals.world', 'casescout.composition')"
+        " if m in sys.modules];"
+        "print(','.join(bad)); sys.exit(1 if bad else 0)"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_the_harness_entry_point_loads_no_ml_library():
+    code = (
+        "import sys, casescout.evals.harness, casescout.evals.report;"
+        f"bad = sorted(m for m in {sorted(ML_LIBS)!r} if m in sys.modules);"
+        "print(','.join(bad)); sys.exit(1 if bad else 0)"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr

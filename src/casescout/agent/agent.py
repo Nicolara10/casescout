@@ -36,7 +36,13 @@ from casescout.agent.metering import LLMBudgetExceeded, MeteredProvider
 from casescout.agent.ports import CaseFetcher
 from casescout.agent.selfcheck import Criterion, failed_criteria
 from casescout.agent.signals import clamp_signal
-from casescout.agent.state import Candidate, ResearchRequest, ResearchState, StepEvent
+from casescout.agent.state import (
+    AgentRun,
+    Candidate,
+    ResearchRequest,
+    ResearchState,
+    StepEvent,
+)
 from casescout.agent.statutes import StatuteSource, rank_candidates, resolve
 from casescout.analysis.evidence import CitationLookup, gather
 from casescout.analysis.issues import IssueExtractor, PlanFeedback, to_issue_summary
@@ -148,6 +154,10 @@ class ResearchAgent:
     # -- the loop -----------------------------------------------------------------------------
 
     def run(self, request: ResearchRequest) -> ResearchResponse:
+        return self.run_detailed(request).response
+
+    def run_detailed(self, request: ResearchRequest) -> AgentRun:
+        """``run`` plus the hard filters the run actually applied (and its trace), for evals."""
         ledger = BudgetLedger(self._limits, clock=self._clock)
         state = ResearchState(request=request, budget=ledger)
         metered = MeteredProvider(self._provider, ledger)
@@ -169,6 +179,7 @@ class ResearchAgent:
                 break
             assert state.issue is not None
             filters = SearchFilters.from_issue(state.issue)
+            state.filters = filters
             self._prune(state, filters)
             self._retrieve(state, filters)
             self._expand(state, filters)
@@ -184,7 +195,9 @@ class ResearchAgent:
             if ledger.expired() or ledger.is_exhausted(Resource.LLM_CALLS):
                 break
             feedback = PlanFeedback(state.failed_criteria, list(state.queries_tried))
-        return self._assemble(state)
+        response = self._assemble(state)
+        assert state.filters is not None  # a run that got past the first plan always set it
+        return AgentRun(response, state.filters, tuple(state.trace))
 
     # -- plan ---------------------------------------------------------------------------------
 

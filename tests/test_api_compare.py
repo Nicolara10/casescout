@@ -15,7 +15,7 @@ from casescout.agent import ResearchRequest
 from casescout.api import ApiDeps, create_app
 from casescout.api.middleware import CSP
 from casescout.config import Settings
-from casescout.domain import REDACTED_PLACEHOLDER, CompareResult, FailureCategory
+from casescout.domain import REDACTED_PLACEHOLDER, CompareResult, FailureCategory, SubCategory
 from casescout.evals import BaselineRAG, CompareEngine
 from casescout.llm import LLMError
 from casescout.sources import ApiBudget, BudgetLimits
@@ -199,6 +199,7 @@ def test_no_raw_baseline_text_anywhere_in_the_compare_json(client, world):
     allowed = (
         {REDACTED_PLACEHOLDER, stored_passage}
         | {c.value for c in FailureCategory}
+        | {c.value for c in SubCategory}
         | {"supporting", "opposing"}
         | set(leaves(json.loads(world.store.get_case(1).model_dump_json())))
     )

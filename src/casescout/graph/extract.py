@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from casescout.domain import Opinion
@@ -55,6 +56,74 @@ def extract_citation_groups(text: str) -> list[frozenset[CitationTuple]]:
             if group and group not in groups:
                 groups.append(group)
     return groups
+
+
+# What may sit BESIDE a recognized reporter cite in a citation field without being unaccounted-for
+# text. The residue between (and around) the cites must be: separators, "and"/"see"/"also", AT MOST
+# ONE pin cite ("305", "at 305", "305-07") and at most one short court/year parenthetical
+# ("(11th Cir. 2005)") per gap, in that order. Anything else is unconsumed material, so
+# "100 F.3d 301, 999 999" and "100 F.3d 301, 12, 2024" are NOT fully consumed.
+_PIN = r"(?:at )?\d{1,5}(?!\d)(?: ?[-\u2013] ?\d{1,5}(?!\d))?"
+_PAREN = re.compile(r"\([A-Za-z0-9.' ]{1,30}\)")
+_CONNECTIVE = r"(?:and|see|also)(?![A-Za-z])"
+_SEPARATORS = re.compile(r"[\s,;]+")
+# After separators are collapsed to one space: connectives, at most one pin, connectives. Each part
+# starts with a distinct character class and is bounded, so matching is linear in the gap.
+_WORDS = re.compile(rf"(?:{_CONNECTIVE} ?)*(?:{_PIN})?(?: ?{_CONNECTIVE})*", re.IGNORECASE)
+
+
+def _benign(residue: str) -> bool:
+    """``residue`` (one gap of a citation field) is only separators, connectives, at most one pin
+    cite and at most one court/year parenthetical."""
+    parens = _PAREN.findall(residue)
+    if len(parens) > 1:
+        return False
+    rest = _PAREN.sub(" ", residue)
+    collapsed = _SEPARATORS.sub(" ", rest).strip()
+    return _WORDS.fullmatch(collapsed) is not None
+
+
+@dataclass(frozen=True)
+class CitationCover:
+    """The reporter cites found in a (short) citation FIELD and whether the field is ENTIRELY
+    accounted for. ``fully_consumed`` is False when any material remains beside the recognized
+    full case citations: an unrecognized reporter ("999 F.9th 999"), prose, a short/``id.``/statute
+    cite or any other unsupported form. A caller verifying a model-written citation must treat
+    that as unverifiable, since the extractor silently ignores what it cannot parse."""
+
+    groups: list[frozenset[CitationTuple]]
+    fully_consumed: bool
+
+
+def citation_cover(text: str) -> CitationCover:
+    """Like :func:`extract_citation_groups`, plus whether ``text`` is wholly consumed by the cites
+    (plus benign pin cites / parentheticals / separators). Text longer than one parser window is
+    never fully consumed (a citation field is short; a long one is not a citation)."""
+    from eyecite import get_citations  # lazy: eyecite loads its reporter database on import
+    from eyecite.models import FullCaseCitation
+
+    if not text.strip() or len(text) > WINDOW_CHARS:
+        return CitationCover([], False)
+    groups: list[frozenset[CitationTuple]] = []
+    spans: list[tuple[int, int]] = []
+    for cite in get_citations(text):
+        if not isinstance(cite, FullCaseCitation):
+            continue  # short/supra/id/statute/unknown: stays in the residue
+        keys: set[CitationTuple] = set()
+        _add_keys(keys, cite, FullCaseCitation)
+        if keys:
+            groups.append(frozenset(keys))
+            spans.append(cite.span())
+        # a blank-page cite gives no keys and its text stays in the residue
+    residue, cursor = [], 0
+    for start, end in sorted(spans):
+        residue.append(text[cursor:start])
+        cursor = max(cursor, end)
+    residue.append(text[cursor:])
+    return CitationCover(
+        [g for i, g in enumerate(groups) if g not in groups[:i]],
+        bool(groups) and all(_benign(gap) for gap in residue),
+    )
 
 
 def _windows(text: str) -> Iterator[str]:
