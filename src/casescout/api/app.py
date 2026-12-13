@@ -1,0 +1,291 @@
+"""``create_app(settings)``: the FastAPI composition root (ARCHITECTURE §3, §10.2, §13).
+
+Startup split
+-------------
+* **Long-lived, built once at startup** (lifespan; nothing heavy happens at import): the LLM
+  provider, source clients, embedder, vector store, citation graph, ``ApiBudget`` and the
+  ``ResearchAgent`` that wires them (all via ``casescout.composition``, which is also the only
+  place the H7 remote gate is read).
+* **Per thread**: the SQLite connection. ``MetadataStore`` keeps one connection per thread, so
+  the sync agent can run in the worker pool, and use its own classifier pool, with one shared
+  store object and no connection ever crossing threads.
+* **Per request**: a ``request_id`` and one ``agent.run`` in the threadpool.
+
+``create_app`` accepts ``deps`` so tests (and Step 16/17) can inject a fake agent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from http import HTTPStatus
+from typing import Any, Protocol
+
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from casescout.agent import ResearchRequest
+from casescout.api.errors import (
+    BODY_TOO_LARGE,
+    INTERNAL,
+    INVALID_REQUEST,
+    TOO_MANY_REQUESTS,
+    ApiProblem,
+    ProblemSpec,
+    problem_for,
+    problem_response,
+)
+from casescout.api.logs import configure_api_logging, describe_text, request_id_var
+from casescout.api.middleware import BodyTooLarge, HardeningMiddleware
+from casescout.api.models import MAX_BODY_BYTES, ResearchBody
+from casescout.composition import build_research_agent
+from casescout.config import Settings
+from casescout.domain import DISCLAIMER, REQUEST_ID_PATTERN, ResearchResponse
+from casescout.sources.budget import (
+    CL_API,
+    CL_LOOKUP,
+    GOVINFO_API,
+    GOVINFO_WWW,
+    ApiBudget,
+    Priority,
+)
+from casescout.sources.factory import budget_limits_from
+
+log = logging.getLogger(__name__)
+
+BUDGET_BUCKETS = {
+    "courtlistener": CL_API,
+    "citation_lookup": CL_LOOKUP,
+    "govinfo_api": GOVINFO_API,
+    "govinfo_www": GOVINFO_WWW,
+}
+# The agent's own 120 s wall-clock budget bounds a run; the threadpool keeps the loop free.
+
+# FastAPI's built-in OpenTelemetry can record exception messages, stack traces and the raw request
+# body and export them to any configured OTLP endpoint. That would bypass the "no user text, no
+# secrets" rule, so every signal is off and FASTAPI_OTEL_AUTO_CONFIGURE is ignored.
+TELEMETRY_OFF = {
+    "tracing": False,
+    "metrics": False,
+    "logs": False,
+    "operation_spans": False,
+    "auto_configure": False,
+}
+
+# DNS-rebinding guard: a browser tricked into resolving an attacker's name to 127.0.0.1 sends that
+# name in ``Host``. SECURITY (Step 18, REQUIRED before ANY non-loopback exposure): there is no
+# authentication yet and no launcher that pins the bind host. Add real auth and default the server
+# to 127.0.0.1 first; these two guards (Host check, concurrency cap) are local-use mitigations only.
+ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
+RETRY_AFTER_BUSY = "10"
+ROOT_TEXT = "CaseScout API — not legal advice.\n" + DISCLAIMER + "\n"
+
+
+class Researcher(Protocol):
+    def run(self, request: ResearchRequest) -> ResearchResponse: ...
+
+
+class CorpusInfo(Protocol):
+    def count_cases(self) -> int: ...
+    def corpus_as_of(self) -> datetime | None: ...
+
+
+class BudgetInfo(Protocol):
+    def remaining(self, bucket: str, priority: Priority | str) -> dict[str, int]: ...
+
+
+@dataclass
+class ApiDeps:
+    """What the endpoints need. ``close`` releases whatever the creator owns at shutdown."""
+
+    agent: Researcher
+    corpus: CorpusInfo
+    budget: BudgetInfo
+    close: Callable[[], None] | None = None
+
+
+def build_deps(settings: Settings) -> ApiDeps:
+    """The real long-lived collaborators (embedder, vectors, graph, clients, agent), built once."""
+
+    def request_scoped_id() -> str:
+        # One id per request: the middleware's, which the worker thread inherits via contextvars.
+        current = request_id_var.get()
+        return current if re.fullmatch(REQUEST_ID_PATTERN, current) else "req_" + uuid.uuid4().hex
+
+    runtime = build_research_agent(settings, id_factory=request_scoped_id)
+    return ApiDeps(
+        agent=runtime.agent,
+        corpus=runtime.store,
+        budget=ApiBudget(settings.api_budget_file, budget_limits_from(settings)),
+        close=runtime.close,
+    )
+
+
+def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
+    configure_api_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if getattr(app.state, "deps", None) is None:
+            app.state.deps = await run_in_threadpool(build_deps, settings)
+        try:
+            yield
+        finally:
+            close = app.state.deps.close
+            if close is not None:
+                await run_in_threadpool(close)
+
+    # No /docs, /redoc or /openapi.json: they load third-party scripts and widen the surface.
+    app = FastAPI(
+        title="CaseScout",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        telemetry=TELEMETRY_OFF,  # type: ignore[arg-type]
+    )
+    app.state.deps = deps
+    # Added first = inner: a rejected Host still gets the security headers from the outer one.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+    app.add_middleware(HardeningMiddleware, max_body_bytes=MAX_BODY_BYTES)
+    # Each /research holds a worker thread for up to ~120 s: cap them, refuse the rest at once.
+    research_slots = asyncio.Semaphore(settings.api_max_concurrent_research)
+
+    def get_deps(request: Request) -> ApiDeps:
+        found: ApiDeps | None = request.app.state.deps
+        if found is None:  # lifespan has not run (misuse): fail closed, say nothing
+            raise ApiProblem(INTERNAL)
+        return found
+
+    # -- error rendering (never echoes input, messages or tracebacks) -------------------------
+
+    @app.exception_handler(ApiProblem)
+    async def _problem(_: Request, exc: ApiProblem) -> Any:
+        return problem_response(
+            exc.spec, request_id_var.get(), headers=exc.headers, fields=exc.fields
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(_: Request, exc: RequestValidationError) -> Any:
+        # Field NAMES only: pydantic's ``input``/``msg`` can quote the user's text.
+        names = sorted(
+            {
+                (
+                    str(e["loc"][1])
+                    if len(e["loc"]) > 1 and e["loc"][1] in ("situation", "side")
+                    else "body"
+                )
+                for e in exc.errors()
+            }
+        )
+        log.info("request_invalid", extra={"fields": {"fields": names}})
+        return problem_response(INVALID_REQUEST, request_id_var.get(), fields=names)
+
+    @app.exception_handler(BodyTooLarge)
+    async def _too_large(_: Request, __: BodyTooLarge) -> Any:
+        return problem_response(BODY_TOO_LARGE, request_id_var.get())
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(_: Request, exc: StarletteHTTPException) -> Any:
+        # FastAPI re-wraps a failure while reading the body as a 400: unwrap the size-cap case.
+        if isinstance(exc.__cause__, BodyTooLarge):
+            return problem_response(BODY_TOO_LARGE, request_id_var.get())
+        phrase = (
+            HTTPStatus(exc.status_code).phrase
+            if exc.status_code in {s.value for s in HTTPStatus}
+            else "Error"
+        )
+        spec = ProblemSpec(
+            exc.status_code, phrase.lower().replace(" ", "_"), phrase, "The request was rejected."
+        )
+        return problem_response(spec, request_id_var.get(), headers=exc.headers)
+
+    # -- endpoints ----------------------------------------------------------------------------
+
+    @app.post("/research", response_model=ResearchResponse)
+    async def research(body: ResearchBody, request: Request) -> ResearchResponse:
+        current = get_deps(request)
+        if research_slots.locked():
+            log.warning("research_busy")
+            raise ApiProblem(TOO_MANY_REQUESTS, headers={"Retry-After": RETRY_AFTER_BUSY})
+        await research_slots.acquire()  # not locked => returns without yielding to the loop
+        try:
+            return await _run_research(current, body)
+        finally:
+            research_slots.release()
+
+    async def _run_research(current: ApiDeps, body: ResearchBody) -> ResearchResponse:
+        log.info(
+            "research_start",
+            extra={
+                "fields": {
+                    "situation": describe_text(body.situation),
+                    "side": describe_text(body.side),
+                }
+            },
+        )
+        try:
+            result = await run_in_threadpool(
+                current.agent.run,
+                ResearchRequest(situation=body.situation, side=body.side.strip() or None),
+            )
+        except Exception as exc:
+            # Class name only: the message and traceback may hold user text, URLs or model output.
+            problem = problem_for(exc)
+            log.warning(
+                "research_failed",
+                extra={"fields": {"error": type(exc).__name__, "status": problem.spec.status}},
+            )
+            raise problem from None
+        request_id_var.set(result.request_id)  # one id for the body, header and later log lines
+        log.info(
+            "research_done",
+            extra={
+                "fields": {
+                    "supporting": len(result.supporting),
+                    "opposing": len(result.opposing),
+                    "notices": len(result.notices),
+                    "usage": result.usage.model_dump(),
+                }
+            },
+        )
+        return result
+
+    @app.get("/health")
+    async def health(request: Request) -> dict[str, Any]:
+        current = get_deps(request)
+
+        def collect() -> dict[str, Any]:
+            as_of = current.corpus.corpus_as_of()
+            return {
+                "status": "ok",
+                "corpus_size": current.corpus.count_cases(),
+                "corpus_as_of": as_of.isoformat() if as_of else None,
+                "budget_remaining": {
+                    name: current.budget.remaining(bucket, Priority.QUERY)
+                    for name, bucket in BUDGET_BUCKETS.items()
+                },
+            }
+
+        try:
+            return await run_in_threadpool(collect)
+        except Exception as exc:
+            log.error("health_failed", extra={"fields": {"error": type(exc).__name__}})
+            raise ApiProblem(INTERNAL) from None
+
+    @app.get("/", response_class=PlainTextResponse)
+    async def index() -> str:
+        # Placeholder: the real two-column page is Step 15 (served from ``web/static``).
+        return ROOT_TEXT
+
+    return app

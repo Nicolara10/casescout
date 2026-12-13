@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     # Paid inbound-citation enrichment during expansion (<= 3 CourtListener calls). Off by default.
     inbound_expansion_enabled: bool = False
 
+    # API (Step 14): concurrent /research runs allowed in flight; more get an immediate 429.
+    api_max_concurrent_research: int = Field(2, ge=1, le=64)
+
     # CourtListener budget (free tier: 5/min, 50/hr, 125/day; Citation Lookup 60 citations/min).
     cl_per_minute: int = Field(5, ge=1)
     cl_per_hour: int = Field(50, ge=1)

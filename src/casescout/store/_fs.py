@@ -36,12 +36,16 @@ def chmod_siblings(db_path: Path) -> None:
                 sibling.chmod(FILE_MODE)
 
 
-def connect_private(db_path: Path, *, timeout: float = 30.0) -> sqlite3.Connection:
+def connect_private(
+    db_path: Path, *, timeout: float = 30.0, check_same_thread: bool = True
+) -> sqlite3.Connection:
     """Open a SQLite connection (autocommit), creating the DB file 0600."""
     secure_dir(db_path.parent)
     if not db_path.exists():
         fd = os.open(db_path, os.O_CREAT | os.O_RDWR, FILE_MODE)
         os.close(fd)
-    conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
+    conn = sqlite3.connect(
+        db_path, timeout=timeout, isolation_level=None, check_same_thread=check_same_thread
+    )
     chmod_siblings(db_path)
     return conn

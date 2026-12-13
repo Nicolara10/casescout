@@ -223,3 +223,10 @@ def test_fetch_charges_before_every_request(tmp_path):
     source2 = FakeSource(cluster(), {770: opinion_dto(770, 77, paragraphs(TEXT))})
     _s, _v, case = fetch(tmp_path / "b", source2, charge=lambda: next(stop_after_cluster, False))
     assert case is None and source2.calls == [("cluster", 77)]  # no opinion fetched, nothing stored
+
+
+def test_build_research_agent_passes_the_id_factory_to_the_agent(monkeypatch, tmp_path):
+    factory = lambda: "req_" + "0" * 32  # noqa: E731
+    runtime = build(monkeypatch, tmp_path, id_factory=factory)
+    assert runtime.agent._id_factory is factory
+    assert build(monkeypatch, tmp_path / "b").agent._id_factory is not factory

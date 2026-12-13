@@ -154,3 +154,16 @@ GENEROUS = BudgetLimits(
 def h(make_harness) -> Harness:
     """Default harness: query priority, generous limits so tests focus on one thing."""
     return make_harness(GENEROUS)
+
+
+@pytest.fixture(autouse=True)
+def _restore_casescout_logger():
+    """``create_app`` configures the ``casescout`` logger (own handler, propagate off): undo it so
+    other tests' ``caplog`` (a root handler) keeps seeing ``casescout.*`` records."""
+    import logging
+
+    logger = logging.getLogger("casescout")
+    saved = (logger.propagate, logger.level, list(logger.handlers))
+    yield
+    logger.propagate, logger.level = saved[0], saved[1]
+    logger.handlers[:] = saved[2]

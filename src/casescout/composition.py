@@ -161,6 +161,7 @@ def build_research_agent(
     courtlistener: CourtListenerClient | None = None,
     govinfo: GovinfoClient | None = None,
     court_resolver: CourtResolver | None = None,
+    id_factory: Callable[[], str] | None = None,
 ) -> AgentRuntime:
     """Build the REAL collaborators from ``settings`` (any can be overridden, e.g. in tests).
 
@@ -215,6 +216,7 @@ def build_research_agent(
         statutes=gov,
         inbound=cl if settings.inbound_expansion_enabled else None,
         model=settings.llm_model,
+        id_factory=id_factory,
         remote_enabled=settings.remote_search_enabled,
         limits=budget_limits(settings),
         plan_max_tokens=settings.llm_max_tokens,

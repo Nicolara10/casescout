@@ -1,7 +1,12 @@
 """SQLite + FTS5 metadata store (ARCHITECTURE §5).
 
-One connection per ``MetadataStore`` (not shared across threads; open one per thread or process).
-WAL lets a reader (the API) run while ingest writes. Upserts use ``ON CONFLICT DO UPDATE``, never
+One SQLite connection PER THREAD per ``MetadataStore``: a connection is created lazily the first
+time a thread touches the store and is never used by any other thread, so a single store object can
+be shared by the API's worker threads and the agent's own classifier pool (SQLite connections must
+not be shared across threads). Each thread's transaction nesting depth is thread-local too. WAL lets
+readers (the API) run while another connection writes, and the busy timeout serializes writers.
+A thread's connection is closed when the thread ends (its holder is garbage-collected) or on
+``close()``. Upserts use ``ON CONFLICT DO UPDATE``, never
 ``INSERT OR REPLACE``, because a replace would cascade-delete a case's opinions and chunks.
 """
 
@@ -11,8 +16,10 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
+import weakref
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,29 +144,89 @@ def _statements(script: str) -> Iterator[str]:
         raise StoreError("migration script ends in an incomplete statement")
 
 
+class _ThreadState:
+    """One thread's connection and transaction depth. Only the owning thread uses ``conn``."""
+
+    __slots__ = ("__weakref__", "conn", "depth")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.depth = 0
+
+
 class MetadataStore:
     def __init__(self, path: Path | str, *, timeout: float = 30.0) -> None:
         self.path = Path(path)
-        self._conn = connect_private(self.path, timeout=timeout)
-        self._conn.row_factory = sqlite3.Row
-        self._depth = 0
+        self._timeout = timeout
+        self._local = threading.local()
+        self._all: weakref.WeakSet[_ThreadState] = weakref.WeakSet()
+        self._all_lock = threading.Lock()
+        self._closed = False
+        self._state()  # opens the constructing thread's connection
         try:
-            self._conn.execute("PRAGMA foreign_keys = ON")
-            self._conn.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._conn.execute("PRAGMA synchronous = NORMAL")
             self._require_fts5()
             self._migrate()
             self.upsert_courts(get_courts().values())
         except BaseException:
-            self._conn.close()
+            self.close()
             raise
         chmod_siblings(self.path)
+
+    # -- per-thread connections --------------------------------------------------------------
+
+    def _state(self) -> _ThreadState:
+        state: _ThreadState | None = getattr(self._local, "state", None)
+        if state is not None:
+            return state
+        if self._closed:
+            raise StoreError("the metadata store is closed")
+        # ``check_same_thread=False`` only so ``close()`` can close other threads' connections at
+        # shutdown; in use, each connection is touched solely by the thread that owns it.
+        conn = connect_private(self.path, timeout=self._timeout, check_same_thread=False)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute(f"PRAGMA busy_timeout = {int(self._timeout * 1000)}")
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
+        except BaseException:
+            conn.close()
+            raise
+        state = _ThreadState(conn)
+        with self._all_lock:
+            closed = self._closed  # re-check under the lock ``close()`` takes: no leaked connection
+            if not closed:
+                self._all.add(state)
+        if closed:
+            conn.close()
+            raise StoreError("the metadata store is closed")
+        self._local.state = state
+        return state
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        return self._state().conn
+
+    @property
+    def _depth(self) -> int:
+        return self._state().depth
+
+    @_depth.setter
+    def _depth(self, value: int) -> None:
+        self._state().depth = value
 
     # -- lifecycle -------------------------------------------------------------------------
 
     def close(self) -> None:
-        self._conn.close()
+        """Close every thread's connection. Call at shutdown, after the worker threads are idle."""
+        with self._all_lock:
+            self._closed = True
+            states = list(self._all)
+            self._all.clear()
+        for state in states:
+            with suppress(sqlite3.Error):
+                state.conn.close()
+        self._local = threading.local()
 
     def __enter__(self) -> MetadataStore:
         return self
