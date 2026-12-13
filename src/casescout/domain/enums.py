@@ -128,3 +128,17 @@ class NoticeCode(StrEnum):
     """Keys of the fixed user-facing notices (``domain.templates.NOTICE_TEMPLATES``, §8.1)."""
 
     UNVERIFIED_OMITTED = "UNVERIFIED_OMITTED"  # the verifier dropped or demoted unverified items
+    # Step 13 (agent loop). Budget codes: a per-request cap stopped further work of that kind.
+    BUDGET_LLM_CALLS = "BUDGET_LLM_CALLS"
+    BUDGET_LLM_TOKENS = "BUDGET_LLM_TOKENS"
+    BUDGET_COURTLISTENER = "BUDGET_COURTLISTENER"
+    BUDGET_CITATION_LOOKUP = "BUDGET_CITATION_LOOKUP"
+    BUDGET_TIME = "BUDGET_TIME"
+    ITERATIONS_EXHAUSTED = "ITERATIONS_EXHAUSTED"  # quality checks still failing at the last pass
+    NO_SUPPORTING_FOUND = "NO_SUPPORTING_FOUND"
+    NO_OPPOSING_FOUND = "NO_OPPOSING_FOUND"
+    CLASSIFY_INCOMPLETE = "CLASSIFY_INCOMPLETE"  # some candidates could not be analyzed
+    REMOTE_DISABLED = "REMOTE_DISABLED"  # live CourtListener search is off (operator gate)
+    FETCH_FAILED = "FETCH_FAILED"  # retrieving a confirmed cited case failed
+    REPLAN_FAILED = "REPLAN_FAILED"  # a follow-up planning pass failed; earlier results are shown
+    STATUTE_UNAVAILABLE = "STATUTE_UNAVAILABLE"  # a statute lookup failed or returned no text

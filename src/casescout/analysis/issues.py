@@ -14,7 +14,8 @@ Safety design (§9):
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Literal, Self
 
@@ -51,6 +52,20 @@ _Query = Annotated[
 _Hint = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_HINT_CHARS)
 ]
+
+
+MAX_FEEDBACK_QUERIES = 12
+
+
+@dataclass(frozen=True, slots=True)
+class PlanFeedback:
+    """Retry feedback for a re-plan (§7): which self-check criteria failed (fixed ``codes``) and the
+    local queries already tried. Nothing else: no case text, names, or user input beyond what the
+    planner itself wrote earlier. The planner may widen dates or add persuasive courts; it can never
+    enable remote search (that is a constructor-time operator gate, not part of the plan)."""
+
+    failed: Sequence[str]
+    queries_tried: Sequence[str] = ()
 
 
 class ExtractedDateRange(BaseModel):
@@ -224,7 +239,12 @@ class IssueExtractor:
     def schema(self) -> type[IssueExtraction]:
         return self._schema
 
-    def build_user_message(self, situation: str, side: str | UserSide | None = None) -> str:
+    def build_user_message(
+        self,
+        situation: str,
+        side: str | UserSide | None = None,
+        feedback: PlanFeedback | None = None,
+    ) -> str:
         declared, free_side = _declared_side(side)
         parts = []
         if declared is not None:
@@ -232,10 +252,27 @@ class IssueExtractor:
         if free_side is not None:
             parts.append(delimit("side", free_side))
         parts.append(delimit("situation", situation))
+        if feedback is not None:
+            codes = ", ".join(neutralize(c) for c in feedback.failed) or "none"
+            parts.append(
+                "<retry_feedback>\nThe previous search did not meet these quality checks: "
+                f"{codes}.\nUse different local queries, and consider a wider date range or "
+                "additional persuasive courts (a broader law_type). Do not repeat queries already "
+                "tried.\n</retry_feedback>"
+            )
+            tried = [q for q in feedback.queries_tried if q.strip()][-MAX_FEEDBACK_QUERIES:]
+            if tried:
+                parts.append(delimit("queries_tried", "\n".join(f"- {q}" for q in tried)))
         parts.append("Record the facts about the matter above by calling the tool.")
         return "\n".join(parts)
 
-    def extract(self, situation: str, side: str | UserSide | None = None) -> Issue:
+    def extract(
+        self,
+        situation: str,
+        side: str | UserSide | None = None,
+        *,
+        feedback: PlanFeedback | None = None,
+    ) -> Issue:
         if not situation.strip():
             raise ValueError("situation is empty")
         if len(situation) > self._max_situation or len(neutralize(situation)) > self._max_situation:
@@ -248,7 +285,7 @@ class IssueExtractor:
 
         result = self._provider.complete_structured(
             ISSUE_SYSTEM_PROMPT,
-            self.build_user_message(situation, side),
+            self.build_user_message(situation, side, feedback),
             self._schema,
             max_tokens=self._max_tokens,
         )

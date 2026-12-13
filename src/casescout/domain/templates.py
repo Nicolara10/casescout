@@ -79,13 +79,51 @@ GOOD_LAW_TEMPLATES: Final[dict[GoodLawStatus, str]] = {
 }
 # TODO(post-12): notices and explanations share one validated ``TemplateText`` type; give them
 # separate types so a notice cannot be placed in an explanation field (and vice versa).
-# Notices (``ResearchResponse.notices``). Step 13 adds its own codes (e.g. "no on-point precedent
-# was found") here; the verifier needs only this one.
+# Notices (``ResearchResponse.notices``): the verifier's and the Step 13 agent's fixed messages.
 NOTICE_TEMPLATES: Final[dict[NoticeCode, str]] = {
     NoticeCode.UNVERIFIED_OMITTED: (
         "Some candidate authorities could not be verified against the case database and were "
         "omitted."
     ),
+    NoticeCode.BUDGET_LLM_CALLS: (
+        "The per-request limit on analysis calls was reached, so some candidate cases were not "
+        "analyzed."
+    ),
+    NoticeCode.BUDGET_LLM_TOKENS: (
+        "The per-request limit on analysis size was reached, so some candidate cases were not "
+        "analyzed."
+    ),
+    NoticeCode.BUDGET_COURTLISTENER: (
+        "The per-request limit on CourtListener requests was reached; some optional lookups "
+        "were skipped."
+    ),
+    NoticeCode.BUDGET_CITATION_LOOKUP: (
+        "The per-request limit on citation checks was reached; some citations were not checked."
+    ),
+    NoticeCode.BUDGET_TIME: (
+        "The time limit for this request was reached; results may be incomplete."
+    ),
+    NoticeCode.ITERATIONS_EXHAUSTED: (
+        "The search was repeated the maximum number of times and some quality checks were still "
+        "not met; results may be incomplete."
+    ),
+    NoticeCode.NO_SUPPORTING_FOUND: (
+        "No on-point precedent supporting your position was found in the indexed corpus."
+    ),
+    NoticeCode.NO_OPPOSING_FOUND: (
+        "No on-point precedent supporting the opposing position was found in the indexed corpus."
+    ),
+    NoticeCode.CLASSIFY_INCOMPLETE: (
+        "Some candidate cases could not be analyzed and are listed without analysis."
+    ),
+    NoticeCode.REMOTE_DISABLED: (
+        "Live CourtListener search is disabled; results come from the local corpus only."
+    ),
+    NoticeCode.FETCH_FAILED: ("Some cited cases could not be retrieved and are not shown."),
+    NoticeCode.REPLAN_FAILED: (
+        "A follow-up search pass could not be completed; results from the earlier pass are shown."
+    ),
+    NoticeCode.STATUTE_UNAVAILABLE: ("Some statutes could not be retrieved and are not shown."),
 }
 
 TEMPLATE_FRAGMENTS: Final[frozenset[str]] = frozenset(

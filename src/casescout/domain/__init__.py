@@ -23,6 +23,7 @@ from casescout.domain.issues import Forum, Issue, IssueSummary
 from casescout.domain.results import (
     DISCLAIMER,
     GOOD_LAW_CAUTION,
+    REQUEST_ID_PATTERN,
     BindingAssessment,
     GoodLawSignal,
     RankedCase,
@@ -41,6 +42,7 @@ __all__ = [
     "GOOD_LAW_CAUTION",
     "NOTICE_TEMPLATES",
     "REPORTERS",
+    "REQUEST_ID_PATTERN",
     "BasisCode",
     "BindingAssessment",
     "BindingStatus",

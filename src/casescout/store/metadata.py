@@ -313,6 +313,36 @@ class MetadataStore:
     def count_cases(self) -> int:
         return int(self._conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0])
 
+    def corpus_as_of(self) -> datetime | None:
+        """When the newest stored case was fetched (``None`` for an empty corpus)."""
+        row = self._conn.execute("SELECT MAX(fetched_at) FROM cases").fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+    # -- stance cache ----------------------------------------------------------------------
+
+    def get_stance_cache(
+        self, cluster_id: int, issue_hash: str, prompt_version: str, model: str
+    ) -> str | None:
+        """The cached classifier result (opaque JSON text) for this exact key, else ``None``."""
+        row = self._conn.execute(
+            "SELECT result FROM stance_cache WHERE cluster_id = ? AND issue_hash = ? "
+            "AND prompt_version = ? AND model = ?",
+            (cluster_id, issue_hash, prompt_version, model),
+        ).fetchone()
+        return str(row[0]) if row else None
+
+    def put_stance_cache(
+        self, cluster_id: int, issue_hash: str, prompt_version: str, model: str, result: str
+    ) -> None:
+        with self.transaction():
+            self._conn.execute(
+                "INSERT INTO stance_cache(cluster_id, issue_hash, prompt_version, model, result, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(cluster_id, issue_hash, "
+                "prompt_version, model) DO UPDATE SET result=excluded.result, "
+                "created_at=excluded.created_at",
+                (cluster_id, issue_hash, prompt_version, model, result, _now()),
+            )
+
     def _case_from_row(self, row: sqlite3.Row) -> Case:
         cid = row["cluster_id"]
         citations = [

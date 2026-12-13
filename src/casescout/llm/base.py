@@ -16,7 +16,22 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class LLMError(Exception):
-    """The provider call failed (missing key, transport/API error, no usable response)."""
+    """The provider call failed (missing key, transport/API error, no usable response).
+
+    ``input_tokens`` / ``output_tokens`` are the tokens actually spent before the failure when the
+    provider knows them (an output that failed validation still cost a full request); ``None`` means
+    unknown, and a budget-aware caller must then assume the worst case."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
 
 
 class LLMOutputError(LLMError):

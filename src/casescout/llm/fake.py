@@ -106,5 +106,7 @@ class FakeProvider:
         assert error is not None
         raise LLMOutputError(
             f"output failed {schema.__name__} validation after {self._max_retries + 1} attempts "
-            f"({error.error_count()} errors)"
+            f"({error.error_count()} errors)",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         )

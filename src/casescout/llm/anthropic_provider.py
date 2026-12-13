@@ -55,8 +55,12 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
 class AnthropicProvider:
     """``LLMProvider`` backed by the Anthropic Messages API.
 
-    ``max_retries`` is the number of validation re-asks (default 1), not transport retries (the SDK
-    handles those itself).
+    ``max_retries`` is the number of validation re-asks inside one ``complete_structured`` (default
+    1); each is a separate request, so a budget-aware caller that counts one call per invocation
+    should pass 0 and re-ask itself. ``timeout`` (seconds, per request) and ``sdk_max_retries``
+    (transport retries, e.g. connection errors and 429/5xx) are handed to the SDK client; ``None``
+    keeps the SDK defaults (600 s, 2 retries), which are too slow for a request with a wall-clock
+    budget.
     """
 
     def __init__(
@@ -66,9 +70,17 @@ class AnthropicProvider:
         *,
         client: Any | None = None,
         max_retries: int = 1,
+        timeout: float | None = None,
+        sdk_max_retries: int | None = None,
     ) -> None:
         if max_retries < 0:
             raise ValueError("max_retries must be >= 0")
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
+        if sdk_max_retries is not None and sdk_max_retries < 0:
+            raise ValueError("sdk_max_retries must be >= 0")
+        self._timeout = timeout
+        self._sdk_max_retries = sdk_max_retries
         self._api_key = api_key if isinstance(api_key, SecretStr) else SecretStr(api_key or "")
         self.model = model
         self._client = client
@@ -86,7 +98,12 @@ class AnthropicProvider:
                 )
             import anthropic  # lazy: not needed for tests/CI that inject a client
 
-            self._client = anthropic.Anthropic(api_key=key)
+            options: dict[str, Any] = {}
+            if self._timeout is not None:
+                options["timeout"] = self._timeout
+            if self._sdk_max_retries is not None:
+                options["max_retries"] = self._sdk_max_retries
+            self._client = anthropic.Anthropic(api_key=key, **options)
         return self._client
 
     def complete_structured(
@@ -148,7 +165,11 @@ class AnthropicProvider:
                 # The tool input may be cut off mid-object; re-asking with the same cap would
                 # truncate again, so fail now instead of spending the retry.
                 logger.warning("llm reply truncated at max_tokens=%d", max_tokens)
-                raise LLMOutputError("output truncated (max_tokens)")
+                raise LLMOutputError(
+                    "output truncated (max_tokens)",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
 
             content = list(_get(response, "content", []) or [])
             block = next(
@@ -208,5 +229,7 @@ class AnthropicProvider:
         detail = f"{error.error_count()} validation errors" if error else "no tool call"
         raise LLMOutputError(
             f"model output unusable for {schema.__name__} after {self._max_retries + 1} attempts "
-            f"({detail})"
+            f"({detail})",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
         )

@@ -55,6 +55,8 @@ from casescout.domain.templates import STANCE_TEMPLATES
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
 
+REQ = "req_" + "0" * 32
+
 
 def roundtrip(model: BaseModel) -> BaseModel:
     """dump -> validate (python mode and JSON mode) must reproduce an equal model."""
@@ -745,7 +747,7 @@ def test_score_breakdown_keys_are_the_closed_enum_and_roundtrip_json():
 
 
 def test_research_response_roundtrip_and_defaults():
-    minimal = roundtrip(ResearchResponse(request_id="r1", issue=make_summary()))
+    minimal = roundtrip(ResearchResponse(request_id=REQ, issue=make_summary()))
     assert minimal.supporting == []
     assert minimal.corpus_as_of is None
     assert minimal.disclaimer == DISCLAIMER
@@ -753,7 +755,7 @@ def test_research_response_roundtrip_and_defaults():
 
     full = roundtrip(
         ResearchResponse(
-            request_id="r2",
+            request_id=REQ,
             issue=make_summary(),
             supporting=[make_ranked()],
             opposing=[make_ranked()],
@@ -782,24 +784,24 @@ def test_good_law_caution_is_fixed_and_cannot_be_overridden():
 
 
 def test_disclaimer_cannot_be_overridden():
-    data = ResearchResponse(request_id="r", issue=make_summary()).model_dump()
+    data = ResearchResponse(request_id=REQ, issue=make_summary()).model_dump()
     assert data["disclaimer"] == DISCLAIMER
     assert ResearchResponse.model_validate(data).disclaimer == DISCLAIMER
     with pytest.raises(ValidationError):
         ResearchResponse.model_validate({**data, "disclaimer": "This is legal advice."})
     with pytest.raises(ValidationError):
-        ResearchResponse(request_id="r", issue=make_summary(), disclaimer="")
+        ResearchResponse(request_id=REQ, issue=make_summary(), disclaimer="")
 
 
 def test_research_response_statutes_parse_from_plain_dicts():
-    data = ResearchResponse(request_id="r", issue=make_summary()).model_dump()
+    data = ResearchResponse(request_id=REQ, issue=make_summary()).model_dump()
     data["statutes"] = [make_federal().model_dump(), make_ref().model_dump()]
     parsed = ResearchResponse.model_validate(data)
     assert [type(s) for s in parsed.statutes] == [FederalStatute, CitedStatuteRef]
 
 
 def test_research_response_rejects_llm_free_text_fields():
-    data = ResearchResponse(request_id="r", issue=make_summary()).model_dump()
+    data = ResearchResponse(request_id=REQ, issue=make_summary()).model_dump()
     with pytest.raises(ValidationError):
         ResearchResponse.model_validate({**data, "summary": "The cases hold..."})
     with pytest.raises(ValidationError):

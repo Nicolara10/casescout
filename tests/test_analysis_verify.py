@@ -385,7 +385,7 @@ def test_unknown_label_and_dangling_cluster_ids_are_dropped_and_counted():
 # Every field of a ResearchResponse that can hold an arbitrary string, with its §8.1 provenance.
 # Adding any other string field (a "summary", a "rationale", ...) makes the walk test fail.
 PROVENANCE = {
-    "request_id": "server-generated id",
+    # ``request_id`` is pattern-constrained (``^req_[0-9a-f]{32}$``), so it is not free text.
     "issue.user_input_echo": "UserEcho",
     "supporting.case.case_name": "StoreText",
     "supporting.case.citations.volume": "StoreText",
@@ -449,7 +449,7 @@ def test_free_text_explanation_fails_validation():
 
 
 def test_free_text_notice_fails_response_validation():
-    base = {"request_id": "r", "issue": summary()}
+    base = {"request_id": "req_" + "0" * 32, "issue": summary()}
     ResearchResponse(**base, notices=[NOTICE_TEMPLATES[NoticeCode.UNVERIFIED_OMITTED]])
     with pytest.raises(ValidationError):
         ResearchResponse(**base, notices=["The model says this case is controlling."])
@@ -756,7 +756,7 @@ def test_verified_draft_assembles_into_a_valid_research_response():
     rc = ranked(w.case_a, w.span("a", MAJ_A))
     verified, report = run(draft(supporting=[rc], unclassified=[candidate(cluster_id=2)]), w.store)
     response = ResearchResponse(
-        request_id="req-1",
+        request_id="req_" + "1" * 32,
         issue=verified.issue,
         supporting=verified.supporting,
         opposing=verified.opposing,

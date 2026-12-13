@@ -26,6 +26,8 @@ DISCLAIMER: Final = (
     "before relying on it."
 )
 
+REQUEST_ID_PATTERN: Final = r"^req_[0-9a-f]{32}$"
+
 # §12.3: attached to every good-law signal; the type admits no other text.
 GOOD_LAW_CAUTION: Final = "Heuristic; not a citator. Verify with Shepard's/KeyCite."
 
@@ -88,8 +90,8 @@ class UsageSummary(DomainModel):
 
 
 class ResearchResponse(DomainModel):
-    # TODO(Step 13): constrain ``request_id`` with a pattern (server-generated ids only).
-    request_id: str
+    # Server-generated only (``req_`` + 32 hex digits); never derived from user input.
+    request_id: str = Field(pattern=REQUEST_ID_PATTERN)
     issue: IssueSummary
     supporting: list[RankedCase] = Field(default_factory=list)
     opposing: list[RankedCase] = Field(default_factory=list)
