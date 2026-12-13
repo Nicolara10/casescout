@@ -30,7 +30,7 @@ from typing import Any, Protocol
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -48,9 +48,10 @@ from casescout.api.errors import (
 from casescout.api.logs import configure_api_logging, describe_text, request_id_var
 from casescout.api.middleware import BodyTooLarge, HardeningMiddleware
 from casescout.api.models import MAX_BODY_BYTES, ResearchBody
+from casescout.api.static import load_assets
 from casescout.composition import build_research_agent
 from casescout.config import Settings
-from casescout.domain import DISCLAIMER, REQUEST_ID_PATTERN, ResearchResponse
+from casescout.domain import REQUEST_ID_PATTERN, ResearchResponse
 from casescout.sources.budget import (
     CL_API,
     CL_LOOKUP,
@@ -88,7 +89,6 @@ TELEMETRY_OFF = {
 # to 127.0.0.1 first; these two guards (Host check, concurrency cap) are local-use mitigations only.
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
 RETRY_AFTER_BUSY = "10"
-ROOT_TEXT = "CaseScout API — not legal advice.\n" + DISCLAIMER + "\n"
 
 
 class Researcher(Protocol):
@@ -283,9 +283,14 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
             log.error("health_failed", extra={"fields": {"error": type(exc).__name__}})
             raise ApiProblem(INTERNAL) from None
 
-    @app.get("/", response_class=PlainTextResponse)
-    async def index() -> str:
-        # Placeholder: the real two-column page is Step 15 (served from ``web/static``).
-        return ROOT_TEXT
+    # The front end: a fixed allowlist of in-memory files (see ``api.static``), one route each.
+    def register_asset(url: str, body: bytes, media_type: str) -> None:
+        async def serve() -> Response:
+            return Response(content=body, media_type=media_type)
+
+        app.add_api_route(url, serve, methods=["GET", "HEAD"], include_in_schema=False)
+
+    for asset_url, (asset_body, asset_type) in load_assets().items():
+        register_asset(asset_url, asset_body, asset_type)
 
     return app

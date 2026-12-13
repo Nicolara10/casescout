@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from casescout.api.errors import BODY_TOO_LARGE, INTERNAL, problem_response
 from casescout.api.logs import request_id_var
+from casescout.api.static import ASSET_URLS
 
 log = logging.getLogger("casescout.api.access")
 
@@ -33,7 +34,7 @@ SECURITY_HEADERS: Final = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "no-store",
 }
-KNOWN_PATHS: Final = frozenset({"/", "/research", "/health"})
+KNOWN_PATHS: Final = frozenset({"/research", "/health"}) | ASSET_URLS
 
 
 class BodyTooLarge(Exception):

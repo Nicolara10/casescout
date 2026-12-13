@@ -318,18 +318,20 @@ def test_health_of_an_empty_corpus(tmp_path, fake):
     assert body["corpus_size"] == 0 and body["corpus_as_of"] is None
 
 
-def test_root_is_a_placeholder_with_the_disclaimer(client):
+def test_root_serves_the_page_with_the_disclaimer(client):
     r = client.get("/")
     assert r.status_code == 200
-    assert r.headers["content-type"].startswith("text/plain")
-    assert "not legal advice" in r.text
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
     assert DISCLAIMER in r.text
+    assert "/static/app.js" in r.text and "/static/app.css" in r.text
 
 
 @pytest.mark.parametrize(
     ("method", "path", "kwargs"),
     [
         ("GET", "/", {}),
+        ("GET", "/static/app.js", {}),
+        ("GET", "/static/app.css", {}),
         ("GET", "/health", {}),
         ("POST", "/research", {"json": {"situation": SITUATION}}),
         ("POST", "/research", {"json": {"situation": ""}}),
@@ -351,6 +353,97 @@ def test_csp_is_strict():
     assert directives["script-src"] == "'self'"
     assert directives["object-src"] == "'none'" and directives["frame-ancestors"] == "'none'"
     assert "unsafe-inline" not in CSP and "unsafe-eval" not in CSP and "http" not in CSP
+
+
+# -- static front end (Step 15) ---------------------------------------------------------------
+
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/static/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+
+
+@pytest.mark.parametrize("url", sorted(STATIC_FILES))
+def test_static_assets_are_served_with_type_hardening_and_the_exact_bytes(client, url):
+    from casescout.api.static import STATIC_DIR
+
+    name, media_type = STATIC_FILES[url]
+    r = client.get(url)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == media_type
+    assert r.content == (STATIC_DIR / name).read_bytes()
+    assert r.headers["content-security-policy"] == CSP
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["x-request-id"].startswith("req_")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/static/../app.py",
+        "/static/%2e%2e/app.py",
+        "/static/%2E%2E/%2E%2E/api/app.py",
+        "/static/..%2fapp.py",
+        "/static/..%5capp.py",
+        "/static/....//app.py",
+        "/static//etc/passwd",
+        "/static/app.js/",
+        "/static/app.js%00.txt",
+        "/static/./app.js/../../app.py",
+        "/static/app.py",
+        "/static/index.html",
+        "/static/",
+        "/static",
+        "/web/static/app.js",
+        "/src/casescout/api/app.py",
+        "/../pyproject.toml",
+    ],
+)
+def test_static_paths_outside_the_allowlist_are_refused(client, path):
+    r = client.get(path, follow_redirects=False)
+    if r.status_code in (307, 308):  # trailing-slash redirect: only ever onto an allowlisted URL
+        assert r.headers["location"].removeprefix("http://testserver") in {
+            "/static/app.js",
+            "/static/app.css",
+            "/",
+        }
+    else:
+        assert r.status_code in (400, 404)
+    for marker in ("create_app", "[project]", "root:", "<li>", "Index of"):
+        assert marker not in r.text
+    assert r.headers["content-security-policy"] == CSP  # refusals are hardened too
+
+
+@pytest.mark.parametrize("url", sorted(STATIC_FILES))
+def test_head_on_static_assets_has_the_headers_and_no_body(client, url):
+    r = client.head(url)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == STATIC_FILES[url][1]
+    assert r.headers["content-security-policy"] == CSP
+    assert r.content == b""
+
+
+def test_static_routes_are_get_only_and_nothing_else_is_registered(client):
+    assert client.post("/static/app.js").status_code == 405
+    assert client.post("/").status_code == 405
+    for gone in ("/docs", "/redoc", "/openapi.json", "/compare"):
+        assert client.get(gone).status_code == 404
+
+
+def test_static_requests_are_host_checked_and_still_hardened(client):
+    r = client.get("/static/app.js", headers={"host": "evil.example"})
+    assert r.status_code == 400
+    assert r.headers["content-security-policy"] == CSP
+
+
+def test_a_missing_front_end_file_fails_app_creation_loudly(tmp_path):
+    from casescout.api.static import load_assets
+
+    with pytest.raises(RuntimeError, match="front-end file missing"):
+        load_assets(tmp_path)
 
 
 def test_no_compare_endpoint_yet(client):

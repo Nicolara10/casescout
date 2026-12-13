@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CaseScout</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <h1>CaseScout</h1>
+    <p class="tagline">Case-law research for Florida and federal courts</p>
+  </header>
+
+  <p class="disclaimer" id="disclaimer" role="note">CaseScout is a research aid and does not provide legal advice. Verify every authority before relying on it.</p>
+
+  <main>
+    <noscript><p class="banner banner-error">This page needs JavaScript to run a search.</p></noscript>
+
+    <form id="research-form" class="panel" autocomplete="off">
+      <label for="situation">Describe the situation</label>
+      <textarea id="situation" name="situation" rows="7" maxlength="4000" required></textarea>
+      <p class="hint"><span id="situation-count">0</span> / 4000 characters. Do not include names or other identifying details.</p>
+
+      <label for="side">Which side are you on? (your client's position)</label>
+      <input id="side" name="side" type="text" maxlength="200" placeholder="e.g. plaintiff, defendant, appellant">
+
+      <button id="submit" type="submit">Research</button>
+    </form>
+
+    <div id="status" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section id="results" hidden></section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Heuristic good-law signals are not a citator; verify with Shepard's or KeyCite. Case data courtesy of CourtListener (Free Law Project).</p>
+  </footer>
+</body>
+</html>

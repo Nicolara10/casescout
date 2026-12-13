@@ -1,0 +1,288 @@
+"""Behavioral tests of ``web/static/app.js``: the real script runs under Node against a stub DOM.
+
+The page renders hostile text and links. Source scans (``test_frontend.py``) pin the shape of the
+code; these tests pin what it actually DOES with a malicious server response. They need Node and are
+skipped without it; ``test_frontend.py`` holds the always-on source backstops for the link logic.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from casescout.api.static import STATIC_DIR
+
+NODE = shutil.which("node")
+HARNESS = Path(__file__).parent / "js_harness.js"
+pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+EVIL = "<img src=x onerror=alert(1)>"
+RID = "req_" + "a" * 32
+
+
+def case(cluster_id, name="Smith v. Jones"):
+    return {
+        "cluster_id": cluster_id,
+        "case_name": EVIL + name,
+        "citations": [{"volume": "1", "reporter": "So. 2d", "page": "2"}],
+        "court_id": "fla",
+        "date_filed": "2001-01-01",
+        "precedential_status": "Published",
+        "url": "javascript:alert(1)",  # the server's own field: must never become an href
+    }
+
+
+def ranked(cluster_id):
+    return {
+        "case": case(cluster_id),
+        "stance": "SUPPORTS_USER",
+        "passage": {"text": EVIL + " passage", "start": 0, "end": 1},
+        "binding": {"status": "BINDING", "basis": "SAME_SYSTEM_SUPREME_COURT", "conditions": []},
+        "good_law": {"status": "UNKNOWN", "caution": EVIL},
+        "explanation": EVIL,
+    }
+
+
+def statute(section, source_url):
+    return {
+        "kind": "federal",
+        "title": 42,
+        "section": section,
+        "heading": EVIL,
+        "text": EVIL,
+        "source_url": source_url,
+    }
+
+
+GOOD_STATUTES = {
+    "https://www.govinfo.gov/content/pkg/USCODE-1983/html": "1983",
+    "https://govinfo.gov/ok2": "1984",
+}
+BAD_STATUTE_URLS = [
+    "https://govinfo.gov@evil.com/x",
+    "https://www.govinfo.gov@evil.com/x",
+    "https://govinfo.gov.evil.com/x",
+    "https://www.govinfo.gov.evil.com/x",
+    "https://evilgovinfo.gov/x",
+    "https://evil-www.govinfo.gov/x",
+    "https://sub.www.govinfo.gov/x",
+    "https://www.govinfo.gov:8443/x",
+    "https://user:pw@www.govinfo.gov/x",
+    "http://www.govinfo.gov/x",
+    "//www.govinfo.gov/x",
+    "data:text/html,<script>alert(1)</script>",
+    "javascript:alert(1)",
+    "ftp://www.govinfo.gov/x",
+    "/relative/path",
+    "",
+    None,
+    42,
+    "https://" + "a" * 3000 + ".govinfo.gov/x",
+]
+# Ids that must NOT produce a link (the valid ones are 5, 77 and 12).
+BAD_CLUSTER_IDS = ["5", "1/../../evil", -3, 0, 1.5, 1e30, 9007199254740993, None, True, [5], {}]
+
+
+def malicious_response():
+    supporting = [ranked(5)] + [ranked(bad) for bad in BAD_CLUSTER_IDS]
+    statutes = [statute(s, u) for u, s in GOOD_STATUTES.items()]
+    statutes += [statute(f"x{i}", u) for i, u in enumerate(BAD_STATUTE_URLS)]
+    statutes.append({"kind": "cited_ref", "citation_text": EVIL, "text_retrieved": False})
+    return {
+        "request_id": RID,
+        "issue": {
+            "law_type": EVIL,
+            "forum": {"system": EVIL, "level": "TRIAL"},
+            "user_side": EVIL,
+            "area_terms": [EVIL],
+            "user_input_echo": EVIL,
+        },
+        "supporting": supporting,
+        "opposing": [ranked(77)],
+        "unclassified_candidates": [case(12), case(-1)],
+        "statutes": statutes,
+        "notices": [EVIL],
+        "verification": {},
+        "usage": {},
+        "corpus_as_of": EVIL,
+        "disclaimer": EVIL,
+    }
+
+
+def drive(tmp_path, responses, js: Path | None = None) -> dict:
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"responses": responses}), encoding="utf-8")
+    done = subprocess.run(
+        [NODE, str(HARNESS), str(js or STATIC_DIR / "app.js"), str(config)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.fixture(scope="module")
+def hostile(tmp_path_factory):
+    out = drive(
+        tmp_path_factory.mktemp("hostile"),
+        [{"ok": True, "status": 200, "body": malicious_response()}],
+    )
+    return out
+
+
+def test_the_page_builds_no_active_content_from_hostile_text(hostile):
+    assert hostile["sinks"] == []  # no innerHTML / outerHTML / insertAdjacentHTML / setAttribute
+    tags = hostile["tags"]
+    assert not {"img", "script", "style", "iframe", "object", "embed", "link", "base"} & set(tags)
+    assert tags["a"] >= 1 and tags["article"] > 5
+
+
+def test_hostile_text_is_shown_as_inert_text(hostile):
+    shown = hostile["states"][0]["done"]["resultsText"]
+    assert EVIL in shown  # visible, but only ever as text content
+    assert hostile["states"][0]["done"]["statusText"] == ""
+
+
+def test_the_only_links_are_numeric_courtlistener_and_https_govinfo(hostile):
+    anchors = hostile["states"][0]["done"]["anchors"]
+    hrefs = sorted(a["href"] for a in anchors)
+    expected = sorted(
+        [
+            "https://www.courtlistener.com/opinion/5/",
+            "https://www.courtlistener.com/opinion/77/",
+            "https://www.courtlistener.com/opinion/12/",
+            *GOOD_STATUTES,
+        ]
+    )
+    assert hrefs == expected
+    for a in anchors:
+        assert a["target"] == "_blank" and a["rel"] == "noopener noreferrer"
+
+
+def test_no_case_link_uses_the_server_url_field_or_a_bad_id(hostile):
+    hrefs = [a["href"] for a in hostile["states"][0]["done"]["anchors"]]
+    assert not any("javascript" in h or "evil" in h or "alert" in h for h in hrefs)
+    case_links = [h for h in hrefs if "courtlistener" in h]
+    assert all(h.rsplit("/opinion/", 1)[1].rstrip("/").isdigit() for h in case_links)
+    assert len(case_links) == 3  # one per VALID id; every bad id and the url field was dropped
+
+
+def test_every_bad_statute_url_is_dropped_but_the_statute_is_still_listed(hostile):
+    done = hostile["states"][0]["done"]
+    for url in BAD_STATUTE_URLS:
+        assert not any(a["href"] == url for a in done["anchors"])
+    sections = [h for h in done["h3"] if " U.S.C. " in h]
+    assert len(sections) == len(GOOD_STATUTES) + len(BAD_STATUTE_URLS)
+
+
+def test_statute_heading_is_number_first(tmp_path):
+    body = {**malicious_response(), "statutes": [statute("1983", "https://www.govinfo.gov/x")]}
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": body}])
+    assert "42 U.S.C. § 1983" in out["states"][0]["done"]["h3"]
+
+
+def test_previous_results_are_cleared_when_a_new_search_starts(tmp_path):
+    problem = {"code": "internal_error", "status": 500, "title": "x", "detail": "x"}
+    out = drive(
+        tmp_path,
+        [
+            {"ok": True, "status": 200, "body": malicious_response()},
+            {"ok": False, "status": 500, "body": problem},
+        ],
+    )
+    first, second = out["states"]
+    assert first["done"]["resultsChildren"] > 0 and first["done"]["resultsHidden"] is False
+    assert second["inFlight"]["resultsChildren"] == 0  # cleared before the request resolves
+    assert second["inFlight"]["resultsHidden"] is True
+    assert second["inFlight"]["buttonDisabled"] is True
+    assert second["done"]["resultsChildren"] == 0  # and nothing stale behind the error
+    assert "Something went wrong" in second["done"]["statusText"]
+    assert second["done"]["buttonDisabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (422, "invalid_request", "4000 characters"),
+        (429, "too_many_requests", "try again in a moment"),
+        (503, "budget_exhausted", "quota is used up"),
+        (503, "something_new", "temporarily unavailable"),
+        (413, "no_ui_text_for_this", "too large"),
+        (422, "no_ui_text_for_this", "4000 characters"),
+        (500, "internal_error", "Something went wrong"),
+        (502, "source_error", "legal source could not be reached"),
+    ],
+)
+def test_errors_show_a_fixed_friendly_message_not_the_body(tmp_path, status, code, expected):
+    body = {"code": code, "detail": EVIL, "title": EVIL}
+    out = drive(tmp_path, [{"ok": False, "status": status, "body": body}])
+    shown = out["states"][0]["done"]["statusText"]
+    assert expected in shown and EVIL not in shown
+
+
+# -- mutation checks: the behavioral tests must fail on a loosened copy of the script ---------
+
+
+def mutate(tmp_path, old: str, new: str) -> Path:
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert source.count(old) == 1, old
+    path = tmp_path / "mutant.js"
+    path.write_text(source.replace(old, new), encoding="utf-8")
+    return path
+
+
+def link_hrefs(tmp_path, js: Path) -> list[str]:
+    body = {"ok": True, "status": 200, "body": malicious_response()}
+    out = drive(tmp_path, [body], js)
+    return sorted(a["href"] for a in out["states"][0]["done"]["anchors"])
+
+
+CLEAN_HREFS = sorted(
+    [
+        "https://www.courtlistener.com/opinion/5/",
+        "https://www.courtlistener.com/opinion/77/",
+        "https://www.courtlistener.com/opinion/12/",
+        *GOOD_STATUTES,
+    ]
+)
+
+
+def test_the_check_notices_a_case_link_taken_from_the_server_url_field(tmp_path):
+    js = mutate(
+        tmp_path,
+        "var href = safeCaseUrl(caseData.cluster_id);",
+        "var href = typeof caseData.url === 'string' ? caseData.url : safeCaseUrl(caseData.cluster_id);",
+    )
+    assert link_hrefs(tmp_path, js) != CLEAN_HREFS
+
+
+@pytest.mark.parametrize(
+    "loosened",
+    [
+        "!parsed.hostname.endsWith('govinfo.gov')",
+        "!parsed.hostname.includes('govinfo.gov')",
+        "parsed.hostname.indexOf('govinfo.gov') === -1",
+        "!/govinfo\\.gov/.test(parsed.hostname)",
+        "!parsed.hostname.startsWith('www.govinfo') && !parsed.hostname.endsWith('.gov')",
+        "false",
+    ],
+)
+def test_the_check_notices_a_loosened_statute_host_check(tmp_path, loosened):
+    js = mutate(tmp_path, "!has(STATUTE_HOSTS, parsed.hostname)", loosened)
+    assert link_hrefs(tmp_path, js) != CLEAN_HREFS
+
+
+def test_the_check_notices_a_dropped_scheme_check(tmp_path):
+    js = mutate(tmp_path, 'parsed.protocol !== "https:" ||', "")
+    assert link_hrefs(tmp_path, js) != CLEAN_HREFS
+
+
+def test_the_clean_script_passes_the_same_comparison(tmp_path):
+    assert link_hrefs(tmp_path, STATIC_DIR / "app.js") == CLEAN_HREFS
