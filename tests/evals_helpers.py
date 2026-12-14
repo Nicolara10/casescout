@@ -57,7 +57,7 @@ def seed_extras(world: World, *, filler: int = 7) -> None:
             citations=[verified("100", "F.3d", "306", DISSENT_CLUSTER)],
         ),
         make_opinion(
-            60, DISSENT_CLUSTER, text, "010combined", [Span(char_start=0, char_end=majority_end)]
+            60, DISSENT_CLUSTER, text, "020lead", [Span(char_start=0, char_end=majority_end)]
         ),
     )
     # Cluster 7: a real, verifiable Florida Supreme Court case (outside a FEDERAL matter's courts).

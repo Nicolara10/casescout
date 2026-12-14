@@ -127,6 +127,11 @@ NOTICE_TEMPLATES: Final[dict[NoticeCode, str]] = {
         "A follow-up search pass could not be completed; results from the earlier pass are shown."
     ),
     NoticeCode.STATUTE_UNAVAILABLE: ("Some statutes could not be retrieved and are not shown."),
+    NoticeCode.PASSAGES_WITHHELD: (
+        "Some matching cases are listed without a passage because their opinion text could not be "
+        "reliably attributed to the court. This is not a finding that no relevant precedent "
+        "exists; read those opinions directly."
+    ),
     NoticeCode.FORUM_UNCONFIRMED: ("Select your court to see whether each case is binding there."),
     NoticeCode.STATUTE_CURRENCY_UNKNOWN: (
         "The currency of some statute text could not be determined; confirm the current "

@@ -76,6 +76,8 @@ class VectorStore(Protocol):
 
     def delete_cluster(self, cluster_id: int) -> None: ...
 
+    def update_attributable(self, flags: Mapping[str, bool]) -> None: ...
+
     def count(self) -> int: ...
 
 
@@ -257,6 +259,11 @@ class InMemoryVectorStore:
         for id_ in [i for i, row in self._rows.items() if row[2].get("cluster_id") == cluster_id]:
             del self._rows[id_]
 
+    def update_attributable(self, flags: Mapping[str, bool]) -> None:
+        for id_, value in flags.items():
+            if id_ in self._rows:
+                self._rows[id_][2]["attributable"] = bool(value)
+
     def count(self) -> int:
         return len(self._rows)
 
@@ -342,6 +349,13 @@ class ChromaVectorStore:
 
     def delete_cluster(self, cluster_id: int) -> None:
         self._col.delete(where={"cluster_id": cluster_id})
+
+    def update_attributable(self, flags: Mapping[str, bool]) -> None:
+        """Set the ``attributable`` metadata of existing chunks (vectors and text untouched)."""
+        ids = list(flags)
+        if not ids:
+            return
+        self._col.update(ids=ids, metadatas=[{"attributable": bool(flags[i])} for i in ids])
 
     def count(self) -> int:
         return int(self._col.count())

@@ -13,9 +13,15 @@
   nothing to search with, or a remote co-occurrence could not be resolved to proximity.
 
 Local proximity (always runs). Citing clusters come from the store's cluster-level in-edges; only
-the court's own writings are scanned (dissents, concurrences and ``unrecognized`` types are
-skipped). Anchors were stripped at ingest, so the target is located by its stored reporter
-citations (spacing-insensitive: ``So.2d`` finds ``So. 2d``) and by its full case name (word
+the court's own ATTRIBUTABLE spans are scanned (``domain.attribution.eligible_spans``, the single
+read gate: dissents, concurrences, unrecognized types, stale-version rows and untyped combined
+records contribute nothing). The mention AND the treatment phrase must BOTH lie inside ONE
+attributable span (never across a writing boundary), so a majority mention next to a dissent's
+"overruled" language cannot produce a warning (Step 18c, audit H2); evidence is capped per opinion
+and by length. A citing record that might hold court text but has no eligible span (an untyped
+combined record, a stale row) or a LISTED writing we do not hold (missing, unreadable) makes the
+scan INCOMPLETE, so the result is ``UNKNOWN`` rather than a "no signal found" claim. Anchors were
+stripped at ingest, so the target is located by its stored reporter citations (spacing-insensitive: ``So.2d`` finds ``So. 2d``) and by its full case name (word
 bounded, so "State v. Smith" does not match "State v. Smithers"). The phrases are
 ``sources.remote_query.NEGATIVE_TREATMENT_PHRASES`` (every inflection: CourtListener does not stem).
 
@@ -67,6 +73,8 @@ from dataclasses import dataclass, field
 from typing import Final, Protocol
 
 from casescout.domain import (
+    DEFAULT_POLICY,
+    AttributionPolicy,
     Case,
     CourtInfo,
     CourtLevel,
@@ -74,7 +82,10 @@ from casescout.domain import (
     GoodLawStatus,
     Opinion,
     SourceSpan,
+    WritingRole,
+    eligible_spans,
     get_courts,
+    writing_role,
 )
 from casescout.sources.errors import SourceError
 from casescout.sources.remote_query import NEGATIVE_TREATMENT_PHRASES
@@ -82,6 +93,8 @@ from casescout.store import MetadataStore
 
 PROXIMITY_CHARS: Final = 250
 _MAX_EVIDENCE: Final = 20  # per signal; keeps the caution chip small and bounded
+_MAX_PER_OPINION: Final = 5  # per citing opinion: one opinion cannot fill the whole chip
+_MAX_EVIDENCE_CHARS: Final = 600  # one window; the verifier's own cap (``MAX_EVIDENCE_CHARS``)
 MAX_CITING_CLUSTERS: Final = 200  # citing cases scanned per check
 MAX_SCAN_CHARS: Final = 5_000_000  # opinion characters scanned per check
 
@@ -230,11 +243,17 @@ def target_patterns(case: Case) -> list[re.Pattern[str]]:
     return patterns
 
 
-def _proximity_spans(
-    opinion: Opinion, patterns: Sequence[re.Pattern[str]], *, may_overrule: bool
+def _span_proximity(
+    opinion: Opinion,
+    lo: int,
+    hi: int,
+    patterns: Sequence[re.Pattern[str]],
+    *,
+    may_overrule: bool,
 ) -> list[SourceSpan]:
-    """Evidence spans in ``opinion``: a phrase within ±250 chars of a target mention."""
-    text = opinion.text
+    """Evidence in ONE attributable span ``[lo, hi)``: a phrase within ±250 chars of a mention of
+    the target, BOTH inside the span. Anything outside it is invisible to the scan."""
+    text = opinion.text[lo:hi]
     mentions = sorted({m.span() for p in patterns for m in p.finditer(text)})
     if not mentions:
         return []
@@ -254,23 +273,51 @@ def _proximity_spans(
         # (a case name and its citation next to one phrase are one treatment, not two).
         m_start, m_end = min(near, key=lambda m: max(m[0] - p_end, p_start - m[1], 0))
         start, end = min(m_start, p_start), max(m_end, p_end)
+        if end - start > _MAX_EVIDENCE_CHARS:
+            continue  # cannot be shown whole without cutting an anchor: not evidence
         out.append(
             SourceSpan(
                 cluster_id=opinion.cluster_id,
                 opinion_id=opinion.opinion_id,
-                start=start,
-                end=end,
+                start=lo + start,
+                end=lo + end,
                 text=text[start:end],
             )
         )
     return out
 
 
+def _proximity_spans(
+    opinion: Opinion,
+    patterns: Sequence[re.Pattern[str]],
+    *,
+    may_overrule: bool,
+    policy: AttributionPolicy = DEFAULT_POLICY,
+) -> list[SourceSpan]:
+    """Evidence spans in ``opinion``, confined to its eligible (attributable) spans, one span at a
+    time, capped per opinion."""
+    out: list[SourceSpan] = []
+    for span in eligible_spans(opinion, policy):
+        out.extend(
+            _span_proximity(
+                opinion, span.char_start, span.char_end, patterns, may_overrule=may_overrule
+            )
+        )
+        if len(out) >= _MAX_PER_OPINION:
+            break
+    return out[:_MAX_PER_OPINION]
+
+
 def _writes_for_the_court(opinion: Opinion) -> bool:
-    """Only the court's own writings: skip dissents and concurrences (their "overruled" language
-    is not the court's holding) and ``unrecognized`` types (never attributable, §8.3)."""
-    kind = opinion.type.lower()
-    return "dissent" not in kind and "concur" not in kind and kind != "unrecognized"
+    """Could this record hold the court's own writing? Skips dissents, concurrences and other
+    non-authority types (their "overruled" language is not the court's holding). A court-or-combined
+    record with no ELIGIBLE span still "writes for the court" in this sense: the caller marks the
+    scan incomplete, because text it cannot certify might hold a treatment."""
+    return writing_role(opinion.type) in (
+        WritingRole.COURT,
+        WritingRole.PLURALITY,
+        WritingRole.COMBINED,
+    )
 
 
 # -- the checker ------------------------------------------------------------------------------
@@ -302,7 +349,9 @@ class GoodLawChecker:
         courts: Mapping[str, CourtInfo] | None = None,
         max_citing_clusters: int = MAX_CITING_CLUSTERS,
         max_scan_chars: int = MAX_SCAN_CHARS,
+        attribution_policy: AttributionPolicy = DEFAULT_POLICY,
     ) -> None:
+        self._policy = attribution_policy
         self._store = store
         self._remote = remote  # None = operator gate off: no search can ever be issued
         self._courts = courts if courts is not None else get_courts()
@@ -354,10 +403,30 @@ class GoodLawChecker:
             return []
         may = court_can_overrule(citing.court_id, case.court_id, self._courts)
         out: list[SourceSpan] = []
-        for opinion in self._store.get_opinions_for_cluster(cluster_id):
-            if _writes_for_the_court(opinion) and scan.take(len(opinion.text)):
-                out.extend(_proximity_spans(opinion, patterns, may_overrule=may))
+        opinions = self._store.get_opinions_for_cluster(cluster_id)
+        # A writing the citing case lists but we do not hold (not fetched, unreadable, dropped)
+        # might carry the court's treatment: the scan is INCOMPLETE, so never "no signal found".
+        if set(citing.opinion_ids) - {o.opinion_id for o in opinions} or not opinions:
+            scan.complete = False
+        for opinion in opinions:
+            out.extend(self._opinion_hits(opinion, patterns, may, scan))
         return out
+
+    def _opinion_hits(
+        self,
+        opinion: Opinion,
+        patterns: Sequence[re.Pattern[str]],
+        may: bool,
+        scan: _Scan,
+    ) -> list[SourceSpan]:
+        if not _writes_for_the_court(opinion):
+            return []
+        if not eligible_spans(opinion, self._policy):
+            scan.complete = False  # court text we cannot certify was not scanned
+            return []
+        if not scan.take(len(opinion.text)):
+            return []
+        return _proximity_spans(opinion, patterns, may_overrule=may, policy=self._policy)
 
     # -- remote co-occurrence -----------------------------------------------------------------
 
@@ -401,10 +470,10 @@ class GoodLawChecker:
         if opinion is None or opinion.cluster_id == case.cluster_id or not patterns:
             return []
         citing = self._store.get_case(opinion.cluster_id)
-        if citing is None or not _writes_for_the_court(opinion) or not scan.take(len(opinion.text)):
+        if citing is None:
             return []
         may = court_can_overrule(citing.court_id, case.court_id, self._courts)
-        return _proximity_spans(opinion, patterns, may_overrule=may)
+        return self._opinion_hits(opinion, patterns, may, scan)
 
 
 def _merge(a: Sequence[SourceSpan], b: Sequence[SourceSpan]) -> list[SourceSpan]:

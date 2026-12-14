@@ -35,11 +35,14 @@ class ExcludedHit:
 
 @dataclass(frozen=True, slots=True)
 class ChunkRef:
+    """A retrieved chunk by REFERENCE only: id and offsets, never the passage text. Retrieval hits
+    are not gated by attribution, so raw text must not leave this package through them; read the
+    text from the store by ``chunk_id`` (and show only what ``eligible_spans`` allows)."""
+
     chunk_id: str
     opinion_id: int
     char_start: int
     char_end: int
-    text: str
     score: float  # fused RRF score of this chunk
     matched_by: MatchedBy
 
@@ -53,7 +56,8 @@ class CaseHit:
     matched_by: MatchedBy  # union over the kept chunks
 
     @property
-    def best_passage(self) -> ChunkRef:
+    def best_chunk(self) -> ChunkRef:
+        """The best-ranked chunk's reference (no text; see :class:`ChunkRef`)."""
         return self.chunks[0]
 
 

@@ -48,6 +48,7 @@ from typing import Any
 from casescout.analysis import textguard
 from casescout.analysis.quotes import verify_span
 from casescout.domain import (
+    ATTRIBUTION_VERSION,
     FABRICATED_CATEGORIES,
     REDACTED_PLACEHOLDER,
     REPORTERS,
@@ -63,6 +64,8 @@ from casescout.domain import (
     Span,
     SubCategory,
     UsageSummary,
+    WritingBasis,
+    eligible_spans,
 )
 from casescout.evals.baseline import (
     MAX_CITATION_CHARS,
@@ -319,7 +322,7 @@ def _writing_kind(found: SourceSpan, opinions: Sequence[Opinion]) -> SubCategory
         return SubCategory.NON_COURT_TEXT
     if opinion.type in _SEPARATE_TYPES or any(t in opinion.type for t in ("dissent", "concurr")):
         return SubCategory.SEPARATE_WRITING
-    spans = opinion.attributable_spans
+    spans = eligible_spans(opinion)
     if spans and found.start < min(s.char_start for s in spans):
         return SubCategory.NON_COURT_TEXT  # before the court's own writing begins
     if spans:
@@ -355,7 +358,17 @@ def _anywhere_span(cluster_id: int, opinions: Sequence[Opinion], quote: str) -> 
     exact text, 40-600 characters and no ellipsis, so a hit means "real text, wrong writer"."""
     for opinion in opinions:
         spans = [Span(char_start=0, char_end=len(opinion.text))]
-        widened = opinion.model_copy(update={"attributable_spans": spans})
+        # Diagnostic only: pretend the whole text is a typed court writing at the current version,
+        # so the real verifier's other checks (ownership, exact text, length) still run.
+        widened = Opinion(
+            opinion_id=opinion.opinion_id,
+            cluster_id=opinion.cluster_id,
+            type="020lead",
+            text=opinion.text,
+            attributable_spans=spans,
+            writing_basis=WritingBasis.TYPED_BY_SOURCE,
+            attribution_version=ATTRIBUTION_VERSION,
+        )
         span = verify_span(cluster_id, _whole_chunk(widened), widened, quote)
         if span is not None:
             return span

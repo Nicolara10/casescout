@@ -449,14 +449,33 @@ class MetadataStore:
 
     # -- stance cache ----------------------------------------------------------------------
 
+    def attribution_fingerprint(self, cluster_id: int) -> str:
+        """Digest of everything that decides what is attributable in this cluster: each stored
+        writing's id, type, text hash, spans, attribution version and tier. It is part of the
+        stance-cache key, so any change to the text or to the attribution misses the cache."""
+        rows = self._conn.execute(
+            "SELECT opinion_id, type, text_sha256, attributable_spans, attribution_version, "
+            "writing_basis FROM opinions WHERE cluster_id = ? ORDER BY opinion_id",
+            (cluster_id,),
+        ).fetchall()
+        payload = json.dumps([list(r) for r in rows], sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
     def get_stance_cache(
         self, cluster_id: int, issue_hash: str, prompt_version: str, model: str
     ) -> str | None:
-        """The cached classifier result (opaque JSON text) for this exact key, else ``None``."""
+        """The cached classifier result (opaque JSON text) for this exact key AND the cluster's
+        CURRENT attribution fingerprint, else ``None`` (callers still re-verify the passage)."""
         row = self._conn.execute(
             "SELECT result FROM stance_cache WHERE cluster_id = ? AND issue_hash = ? "
-            "AND prompt_version = ? AND model = ?",
-            (cluster_id, issue_hash, prompt_version, model),
+            "AND prompt_version = ? AND model = ? AND fingerprint = ?",
+            (
+                cluster_id,
+                issue_hash,
+                prompt_version,
+                model,
+                self.attribution_fingerprint(cluster_id),
+            ),
         ).fetchone()
         return str(row[0]) if row else None
 
@@ -465,12 +484,32 @@ class MetadataStore:
     ) -> None:
         with self.transaction():
             self._conn.execute(
-                "INSERT INTO stance_cache(cluster_id, issue_hash, prompt_version, model, result, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(cluster_id, issue_hash, "
-                "prompt_version, model) DO UPDATE SET result=excluded.result, "
-                "created_at=excluded.created_at",
-                (cluster_id, issue_hash, prompt_version, model, result, _now()),
+                "INSERT INTO stance_cache(cluster_id, issue_hash, prompt_version, model, "
+                "fingerprint, result, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(cluster_id, issue_hash, prompt_version, model, fingerprint) "
+                "DO UPDATE SET result=excluded.result, created_at=excluded.created_at",
+                (
+                    cluster_id,
+                    issue_hash,
+                    prompt_version,
+                    model,
+                    self.attribution_fingerprint(cluster_id),
+                    result,
+                    _now(),
+                ),
             )
+
+    def clear_stance_cache(self, cluster_ids: Iterable[int] | None = None) -> int:
+        """Delete cached stance results for these clusters (all of them if ``None``)."""
+        with self.transaction():
+            if cluster_ids is None:
+                return self._conn.execute("DELETE FROM stance_cache").rowcount
+            total = 0
+            for cluster_id in sorted(set(cluster_ids)):
+                total += self._conn.execute(
+                    "DELETE FROM stance_cache WHERE cluster_id = ?", (cluster_id,)
+                ).rowcount
+            return total
 
     def _case_from_row(self, row: sqlite3.Row) -> Case:
         cid = row["cluster_id"]
@@ -688,13 +727,56 @@ class MetadataStore:
         with self.transaction():
             self._conn.execute(
                 "INSERT INTO opinions(opinion_id, cluster_id, type, text, attributable_spans, "
-                "text_sha256) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(opinion_id) DO UPDATE SET "
+                "text_sha256, attribution_version, writing_basis, attribution_outcome, "
+                "author_id, per_curiam) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(opinion_id) DO UPDATE SET "
                 "cluster_id=excluded.cluster_id, type=excluded.type, text=excluded.text, "
                 "attributable_spans=excluded.attributable_spans, "
-                "text_sha256=excluded.text_sha256",
-                (opinion.opinion_id, opinion.cluster_id, opinion.type, opinion.text, spans, digest),
+                "text_sha256=excluded.text_sha256, "
+                "attribution_version=excluded.attribution_version, "
+                "writing_basis=excluded.writing_basis, "
+                "attribution_outcome=excluded.attribution_outcome, "
+                "author_id=excluded.author_id, per_curiam=excluded.per_curiam",
+                (
+                    opinion.opinion_id,
+                    opinion.cluster_id,
+                    opinion.type,
+                    opinion.text,
+                    spans,
+                    digest,
+                    opinion.attribution_version,
+                    opinion.writing_basis.value if opinion.writing_basis else None,
+                    opinion.attribution_outcome.value if opinion.attribution_outcome else None,
+                    opinion.author_id,
+                    None if opinion.per_curiam is None else int(opinion.per_curiam),
+                ),
             )
             self.map_opinion(opinion.opinion_id, opinion.cluster_id)
+
+    def update_attribution(self, opinion: Opinion) -> bool:
+        """Rewrite ONLY the attribution columns of a stored opinion (text unchanged), as
+        ``reattribute`` does. Returns whether the attribution actually changed."""
+        before = self._conn.execute(
+            "SELECT attributable_spans, attribution_version, writing_basis, attribution_outcome "
+            "FROM opinions WHERE opinion_id = ?",
+            (opinion.opinion_id,),
+        ).fetchone()
+        spans = json.dumps([[s.char_start, s.char_end] for s in opinion.attributable_spans])
+        after = (
+            spans,
+            opinion.attribution_version,
+            opinion.writing_basis.value if opinion.writing_basis else None,
+            opinion.attribution_outcome.value if opinion.attribution_outcome else None,
+        )
+        if before is None or tuple(before) == after:
+            return False
+        with self.transaction():
+            self._conn.execute(
+                "UPDATE opinions SET attributable_spans = ?, attribution_version = ?, "
+                "writing_basis = ?, attribution_outcome = ? WHERE opinion_id = ?",
+                (*after, opinion.opinion_id),
+            )
+        return True
 
     def get_opinion(self, opinion_id: int) -> Opinion | None:
         row = self._conn.execute(
@@ -711,12 +793,18 @@ class MetadataStore:
     @staticmethod
     def _opinion_from_row(row: sqlite3.Row) -> Opinion:
         spans = [Span(char_start=a, char_end=b) for a, b in json.loads(row["attributable_spans"])]
+        # The PERSISTED version and tier, never a default: a legacy row (version 0) is stale.
         return Opinion(
             opinion_id=row["opinion_id"],
             cluster_id=row["cluster_id"],
             type=row["type"],
             text=row["text"],
             attributable_spans=spans,
+            attribution_version=row["attribution_version"],
+            writing_basis=row["writing_basis"],
+            attribution_outcome=row["attribution_outcome"],
+            author_id=row["author_id"],
+            per_curiam=None if row["per_curiam"] is None else bool(row["per_curiam"]),
         )
 
     def prune_opinions(self, cluster_id: int, keep_ids: Iterable[int]) -> int:
@@ -760,6 +848,18 @@ class MetadataStore:
                     ),
                 )
         return len(chunks)
+
+    def set_chunk_flags(self, flags: Mapping[str, bool]) -> int:
+        """Set ``chunks.attributable`` for the given ``chunk_id``s (text and offsets untouched, so
+        FTS and vectors are unaffected). Returns how many rows changed."""
+        changed = 0
+        with self.transaction():
+            for chunk_id, value in flags.items():
+                changed += self._conn.execute(
+                    "UPDATE chunks SET attributable = ? WHERE chunk_id = ? AND attributable != ?",
+                    (int(value), chunk_id, int(value)),
+                ).rowcount
+        return changed
 
     def get_chunk(self, chunk_id: str) -> Chunk | None:
         row = self._conn.execute("SELECT * FROM chunks WHERE chunk_id = ?", (chunk_id,)).fetchone()

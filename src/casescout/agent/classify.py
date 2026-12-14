@@ -10,10 +10,14 @@
 * Only the classifier call runs in a worker thread. All store reads and writes (``MetadataStore``
   holds one connection and is not thread-safe) happen on the dispatcher thread, before a task is
   queued and after it finishes.
-* Stance cache: key ``(cluster_id, issue_hash, prompt_version, model)``. A cache hit costs no LLM
-  call and does not count toward the 15. Only verified results are cached (never ``None``, which may
-  be a transient failure), with the rationale blanked. A cached passage is re-checked against the
-  stored text before use; a stale entry is a miss.
+* Stance cache: key ``(cluster_id, issue_hash, prompt_version, model)`` plus the store's attribution
+  fingerprint of the cluster (every writing's text hash, type, spans, tier and version). A cache
+  hit costs no LLM call and does not count toward the 15. Only verified results are cached (never
+  ``None``, which may be a transient failure), with the rationale blanked. A cached passage is
+  RE-VERIFIED ON READ (``quotes.reverify_span``: the same gate as a fresh quote) against the CURRENT
+  stored opinion and the current attribution policy, so a stale or forged row cannot inject a
+  passage that is no longer, or never was, the court's own writing into ranking, good-law or
+  statute selection ahead of the final verify. A failed re-verify is a miss.
 """
 
 from __future__ import annotations
@@ -31,8 +35,19 @@ from pydantic import ValidationError
 from casescout.agent.budget import BudgetLedger, LLMReservation
 from casescout.agent.metering import LLMBudgetExceeded, MeteredProvider
 from casescout.agent.state import Candidate, ResearchState
+from casescout.analysis.quotes import reverify_span
 from casescout.analysis.stance import MAX_CASE_CHARS, STANCE_SYSTEM_PROMPT, StanceClassifier
-from casescout.domain import Case, Chunk, Issue, NoticeCode, Opinion, StanceResult
+from casescout.domain import (
+    DEFAULT_POLICY,
+    AttributionPolicy,
+    Case,
+    Chunk,
+    Issue,
+    NoticeCode,
+    Opinion,
+    StanceResult,
+    eligible_spans,
+)
 from casescout.llm.base import LLMError, LLMProvider
 from casescout.store import MetadataStore
 
@@ -80,7 +95,9 @@ class StanceStage:
         max_tokens: int,
         per_iteration: int = PER_ITERATION,
         max_workers: int = MAX_WORKERS,
+        attribution_policy: AttributionPolicy = DEFAULT_POLICY,
     ) -> None:
+        self._policy = attribution_policy
         if per_iteration < 1 or max_workers < 1:
             raise ValueError("per_iteration and max_workers must be at least 1")
         self._store = store
@@ -144,13 +161,11 @@ class StanceStage:
         span = result.passage
         if span is None or result.cluster_id != cluster_id or span.cluster_id != cluster_id:
             return None
+        # Re-verify ON READ against the current stored opinion and attribution policy: exact text,
+        # 40-600 characters, inside an eligible span of the CURRENT version and tier.
         opinion = self._store.get_opinion(span.opinion_id)
-        if (
-            opinion is None
-            or opinion.cluster_id != cluster_id
-            or opinion.text[span.start : span.end] != span.text
-        ):
-            return None  # the stored text changed since: treat as a miss
+        if not reverify_span(span, cluster_id, opinion, self._policy):
+            return None  # the text, spans, tier or version changed since: treat as a miss
         return result
 
     def _cache_put(self, result: StanceResult, issue_hash: str) -> None:
@@ -171,7 +186,11 @@ class StanceStage:
         opinions = {o.opinion_id: o for o in self._store.get_opinions_for_cluster(case.cluster_id)}
         chunks_by_opinion: dict[int, list[Chunk]] = {}
         for chunk in self._store.iter_chunks(cluster_id=case.cluster_id):
-            if chunk.attributable and chunk.opinion_id in opinions:
+            if (
+                chunk.attributable
+                and chunk.opinion_id in opinions
+                and eligible_spans(opinions[chunk.opinion_id], self._policy)
+            ):
                 chunks_by_opinion.setdefault(chunk.opinion_id, []).append(chunk)
         if not chunks_by_opinion:
             return None
@@ -234,7 +253,10 @@ class StanceStage:
     def _work(self, task: _Task, issue: Issue, reservation: LLMReservation) -> _Outcome:
         meter = MeteredProvider(self._provider, self._ledger, first=reservation)
         classifier = StanceClassifier(
-            meter, prompt_version=self._prompt_version, max_tokens=self._max_tokens
+            meter,
+            prompt_version=self._prompt_version,
+            max_tokens=self._max_tokens,
+            attribution_policy=self._policy,
         )
         try:
             result = classifier.classify(task.case, task.opinion, task.chunks, issue)

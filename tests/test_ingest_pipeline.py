@@ -6,7 +6,13 @@ from datetime import date
 
 import pytest
 
-from casescout.domain import PrecedentialStatus
+from casescout.domain import (
+    ATTRIBUTION_VERSION,
+    AttributionOutcome,
+    PrecedentialStatus,
+    WritingBasis,
+    eligible_spans,
+)
 from casescout.ingest import IngestReport, Seed, run_ingest
 from casescout.sources import IngestCapability, MissingTokenError, SourceError
 from casescout.store import HashingEmbedder, InMemoryVectorStore, MetadataStore
@@ -147,29 +153,22 @@ def test_vector_metadata_and_attribution_are_correct(env):
     everything = vectors.query(env["embedder"].embed_query("officer force dissent"), 50)
     by_id = {h.id: h.metadata for h in everything}
 
-    # combined opinion: only the per curiam part is attributable, the dissent is not
+    # combined record with a TYPED dissent sibling (H2): ambiguous, so NOTHING is attributable
     combined = [c for c in store.iter_chunks(opinion_id=5001)]
     assert combined
     op = store.get_opinion(5001)
-    assert len(op.attributable_spans) == 1
-    attributable_text = op.text[
-        op.attributable_spans[0].char_start : op.attributable_spans[0].char_end
-    ]
-    assert (
-        "Qualified immunity shields" in attributable_text and "I dissent" not in attributable_text
-    )
-    span = op.attributable_spans[0]
+    assert op.attributable_spans == [] and op.writing_basis is None
+    assert op.attribution_outcome is AttributionOutcome.COMBINED_TYPED_SIBLINGS
+    assert op.attribution_version == ATTRIBUTION_VERSION
     for c in combined:
-        inside = span.char_start <= c.char_start and c.char_end <= span.char_end
-        assert c.attributable is inside
-        assert by_id[c.chunk_id]["attributable"] is c.attributable  # vector metadata agrees
-        if "I dissent" in c.text:
-            assert not c.attributable
+        assert c.attributable is False
+        assert by_id[c.chunk_id]["attributable"] is False  # vector metadata agrees
 
     # separate dissent writing: nothing attributable
     assert store.get_opinion(5002).attributable_spans == []
     assert all(not c.attributable for c in store.iter_chunks(opinion_id=5002))
-    # lead opinion: all attributable
+    # lead opinion: all attributable, typed by the source
+    assert store.get_opinion(6001).writing_basis is WritingBasis.TYPED_BY_SOURCE
     assert all(c.attributable for c in store.iter_chunks(opinion_id=6001))
 
     meta = by_id["7001:0"]
@@ -522,3 +521,57 @@ def test_non_dca_courts_never_get_a_caption_district(env):
     }
     ingest(env)
     assert env["store"].get_case(3002).fl_district is None
+
+
+# -- Step 18c (H2): per-writing records, completeness, the heuristic opt-in -----------------------
+
+
+def sole_combined_env(env, *, listed=(5001,), available=(5001,)):
+    """One cluster whose only record(s) are untyped combined opinions."""
+    hit = make_hit(2001, court_id="ca11", name="Sole v. Combined", opinion_ids=listed)
+    opinions = {i: opinion_dto(i, 2001, IMMUNITY, "010combined") for i in available}
+    env["client"] = FakeCourtListener([hit], opinions)
+    return env
+
+
+def test_a_sole_combined_record_is_metadata_only(env):
+    ingest(sole_combined_env(env))
+    op = env["store"].get_opinion(5001)
+    assert op.attributable_spans == [] and op.writing_basis is None
+    assert op.attribution_outcome is AttributionOutcome.COMBINED_COMPLETENESS_UNKNOWN
+    assert all(not c.attributable for c in env["store"].iter_chunks(opinion_id=5001))
+    assert eligible_spans(op) == []
+
+
+def test_a_sole_combined_record_is_never_authority_and_the_removed_opt_in_is_inert(
+    env, monkeypatch
+):
+    # the former opt-in setting is gone; setting its variable changes nothing (extra env ignored)
+    monkeypatch.setenv("CASESCOUT_ALLOW_HEURISTIC_COMBINED_ATTRIBUTION", "true")
+    from casescout.config import Settings
+
+    assert not hasattr(Settings(_env_file=None), "allow_heuristic_combined_attribution")
+    ingest(sole_combined_env(env))
+    assert env["store"].get_opinion(5001).attributable_spans == []
+    with pytest.raises(TypeError):
+        run_ingest(SEEDS, **env, allow_heuristic_split=True)  # the parameter no longer exists
+
+
+def test_a_combined_record_whose_sibling_could_not_be_fetched_is_not_certified(env):
+    # the cluster lists two writings but only the combined one exists: the other might be a dissent
+    ingest(sole_combined_env(env, listed=(5001, 5002), available=(5001,)))
+    op = env["store"].get_opinion(5001)
+    assert op.attributable_spans == []
+    assert op.attribution_outcome is AttributionOutcome.COMBINED_COMPLETENESS_UNKNOWN
+
+
+def test_each_writing_is_stored_with_its_type_and_author(env):
+    hits, opinions = corpus()
+    opinions[5002] = opinion_dto(
+        5002, 1001, paragraphs("Separate dissent text on force."), "040dissent"
+    ).model_copy(update={"author_id": 42, "per_curiam": False})
+    env["client"] = FakeCourtListener(hits, opinions)
+    ingest(env)
+    dissent = env["store"].get_opinion(5002)
+    assert (dissent.type, dissent.author_id, dissent.per_curiam) == ("040dissent", 42, False)
+    assert dissent.attributable_spans == []  # retained, labelled, never the holding

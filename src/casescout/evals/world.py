@@ -32,13 +32,13 @@ from casescout.agent import AgentRun, ResearchRequest
 from casescout.composition import build_research_agent
 from casescout.config import Settings
 from casescout.domain import (
+    ATTRIBUTION_VERSION,
     Case,
-    Chunk,
     Citation,
     CitationStatus,
+    Completeness,
     Opinion,
     PrecedentialStatus,
-    Span,
 )
 from casescout.domain.normalize import normalize_opinion_text
 from casescout.evals.baseline import BaselineRAG, BaselineRun
@@ -50,6 +50,7 @@ from casescout.evals.suite import (
     Suite,
 )
 from casescout.graph import build_local_edges
+from casescout.ingest import Writing, attribute_writings, chunk_opinion
 from casescout.llm import FakeProvider, LLMProvider
 from casescout.store import (
     HashingEmbedder,
@@ -168,18 +169,21 @@ def opinion_parts(case: CorpusCase) -> tuple[str, str, str | None]:
 def seed_case(
     store: MetadataStore, vectors: InMemoryVectorStore, embedder: HashingEmbedder, c: CorpusCase
 ) -> None:
+    """Seed one case as TYPED per-writing records (Step 18c): the court's majority is its own
+    ``020lead`` record, a dissent is its own ``040dissent`` record, and a syllabus (text no court
+    wrote) is an untyped ``010combined`` record. Attribution goes through the REAL ingest function
+    (``attribute_writings``), so a combined syllabus next to typed siblings contributes nothing."""
     syllabus, majority, dissent = opinion_parts(c)
-    pieces = [(p, a) for p, a in ((syllabus, False), (majority, True), (dissent or "", False)) if p]
-    text, offsets, cursor = "", [], 0
-    for piece, attributable in pieces:
-        if text:
-            text += "\n\n"
-            cursor += 2
-        offsets.append((cursor, cursor + len(piece), attributable, piece))
-        text += piece
-        cursor += len(piece)
-    opinion_id = c.cluster_id * 10
-    spans = [Span(char_start=s, char_end=e) for s, e, ok, _ in offsets if ok]
+    base = c.cluster_id * 10
+    records = [(base, "020lead", majority)]
+    if syllabus:
+        records.append((base + 1, "010combined", syllabus))
+    if dissent:
+        records.append((base + 2, "040dissent", dissent))
+    attributed = attribute_writings(
+        [Writing(oid, type_code, text) for oid, type_code, text in records],
+        completeness=Completeness.PROVEN,
+    )
     case = Case(
         cluster_id=c.cluster_id,
         case_name=c.name,
@@ -188,37 +192,31 @@ def seed_case(
         date_filed=c.filed,
         precedential_status=PrecedentialStatus.PUBLISHED,
         cite_count=3,
-        opinion_ids=[opinion_id],
+        opinion_ids=[oid for oid, _t, _x in records],
         fetched_at=_FETCHED_AT,
     )
-    opinion = Opinion(
-        opinion_id=opinion_id,
-        cluster_id=c.cluster_id,
-        type="010combined" if len(pieces) > 1 else "020lead",
-        text=text,
-        attributable_spans=spans,
-    )
-    chunks = [
-        Chunk(
-            chunk_id=f"{opinion_id}:{n}",
-            opinion_id=opinion_id,
-            cluster_id=c.cluster_id,
-            text=piece,
-            char_start=s,
-            char_end=e,
-            attributable=ok,
-        )
-        for n, (s, e, ok, piece) in enumerate(offsets)
-    ]
     store.upsert_case(case)
-    store.upsert_opinion(opinion)
-    store.upsert_chunks(opinion_id, chunks)
-    vectors.add(
-        [ch.chunk_id for ch in chunks],
-        embedder.embed_documents([ch.text for ch in chunks]),
-        [chunk_metadata(case, opinion, ch) for ch in chunks],
-        [ch.text for ch in chunks],
-    )
+    for oid, type_code, text in records:
+        result = attributed[oid]
+        opinion = Opinion(
+            opinion_id=oid,
+            cluster_id=c.cluster_id,
+            type=type_code,
+            text=text,
+            attributable_spans=result.spans,
+            attribution_version=ATTRIBUTION_VERSION,
+            writing_basis=result.basis,
+            attribution_outcome=result.outcome,
+        )
+        chunks = chunk_opinion(oid, c.cluster_id, text, result.spans)
+        store.upsert_opinion(opinion)
+        store.upsert_chunks(oid, chunks)
+        vectors.add(
+            [ch.chunk_id for ch in chunks],
+            embedder.embed_documents([ch.text for ch in chunks]),
+            [chunk_metadata(case, opinion, ch) for ch in chunks],
+            [ch.text for ch in chunks],
+        )
 
 
 def seed_corpus(

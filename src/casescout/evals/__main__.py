@@ -7,7 +7,8 @@ arguments, loads and validates the suite, calls ``run_eval`` and ``write_report`
 * ``--mode live``: the real provider from ``Settings`` (needs ``ANTHROPIC_API_KEY``; it makes real,
   billed model calls, so it never runs by default and refuses without a key).
 
-Exit status: 0 = every scenario passed, 1 = a scenario failed, 2 = bad usage or malformed suite.
+Exit status: 0 = every scenario passed AND the attribution gate holds, 1 = a scenario failed or a
+dissent leaked, 2 = bad usage or malformed suite.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from casescout.config import get_settings
+from casescout.evals.attribution import run_attribution_gate
 from casescout.evals.harness import run_eval
 from casescout.evals.report import check_stamp, write_report
 from casescout.evals.suite import SuiteError, load_suite
@@ -62,7 +64,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{'PASS' if report.passed else 'FAIL'} {report.totals.passed}/{report.totals.scenarios}"
         f" -> {out}"
     )
-    return 0 if report.passed else 1
+    # The H2 attribution gate (Step 18c): zero non-authority text in any displayable span. It is a
+    # precision gate and part of the exit status; its yield is reported, never gated.
+    gate = run_attribution_gate()
+    (out / "attribution.json").write_text(gate.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    print(gate.summary())
+    return 0 if report.passed and gate.passed else 1
 
 
 if __name__ == "__main__":

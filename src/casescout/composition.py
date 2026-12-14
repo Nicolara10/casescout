@@ -33,7 +33,7 @@ from casescout.agent.agent import MAX_TREATMENT_OPINIONS
 from casescout.agent.statutes import StoredStatuteSource
 from casescout.analysis.issues import IssueExtractor
 from casescout.config import Settings, check_local_only
-from casescout.domain import TermId, get_courts
+from casescout.domain import AttributionPolicy, TermId, get_courts
 from casescout.graph import (
     CitationGraph,
     GoodLawChecker,
@@ -242,6 +242,10 @@ def build_research_agent(
         remote_search = CourtListenerRemoteSearch(cl)
         neg_search = CourtListenerNegativeTreatment(cl)
 
+    # The read-time attribution policy (Step 18c): built here, once. An untyped combined opinion
+    # never yields a displayed passage under any setting, and a plurality is withheld until 18d.
+    attribution = AttributionPolicy()
+
     known_courts = set(get_courts())
     resolver = court_resolver
 
@@ -266,7 +270,7 @@ def build_research_agent(
         provider=provider,
         retriever=HybridRetriever(store, vectors, embedder, remote_search),
         graph=CitationGraph.from_store(store),
-        good_law=GoodLawChecker(store, neg_search),
+        good_law=GoodLawChecker(store, neg_search, attribution_policy=attribution),
         store=store,
         # Local-only: no Citation Lookup, no fetch-and-store, no inbound enrichment, statutes from
         # the local store (``ingest statutes`` filled it). Otherwise (live sources, operator opt-in):
@@ -283,6 +287,7 @@ def build_research_agent(
         limits=budget_limits(settings),
         plan_max_tokens=settings.llm_max_tokens,
         stance_max_tokens=settings.llm_max_tokens,
+        attribution_policy=attribution,
     )
     return AgentRuntime(agent, store, cl, gov, provider, embedder, vectors)
 

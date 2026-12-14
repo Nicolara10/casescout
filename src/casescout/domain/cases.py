@@ -8,6 +8,13 @@ from typing import Annotated, Any, Final, Self
 
 from pydantic import Field, computed_field, field_validator, model_validator
 
+from casescout.domain.attribution import (
+    ATTRIBUTION_VERSION,
+    AttributionOutcome,
+    WritingBasis,
+    WritingRole,
+    writing_role,
+)
 from casescout.domain.base import DomainModel, FlDistrict, PositiveId
 from casescout.domain.citations import CitationKey
 from casescout.domain.enums import CitationStatus, PrecedentialStatus
@@ -83,13 +90,40 @@ OpinionTypeCode = Annotated[str, Field(pattern=r"^([0-9]{3}[a-z]+|unrecognized)$
 
 
 class Opinion(DomainModel):
-    """One opinion of a cluster, with text normalized as in §8.3."""
+    """One writing (a sub-opinion record) of a cluster, with text normalized as in §8.3.
+
+    ``attributable_spans`` is the STORED attribution result. Do not read it directly: go through
+    ``domain.attribution.eligible_spans``, which also enforces the version and the confidence tier
+    (architecture test). ``attribution_version`` defaults to the current version for an Opinion
+    built in code; the store passes the persisted value, so a legacy row reads as 0 (stale).
+    """
 
     opinion_id: PositiveId
     cluster_id: PositiveId
     type: OpinionTypeCode
     text: str
     attributable_spans: list[Span] = Field(default_factory=list)
+    attribution_version: int = Field(default=ATTRIBUTION_VERSION, ge=0)
+    writing_basis: WritingBasis | None = None
+    attribution_outcome: AttributionOutcome | None = None
+    author_id: int | None = Field(default=None, ge=1)
+    per_curiam: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_basis_from_type(cls, data: Any) -> Any:
+        """An Opinion built with spans but no tier gets the tier its type implies: only a court
+        type (lead/unanimous) is source-typed. Anything else stays tier-less, so it is never shown.
+        """
+        if (
+            isinstance(data, dict)
+            and "writing_basis" not in data  # the store always passes it (None included)
+            and data.get("attributable_spans")
+        ):
+            role = writing_role(str(data.get("type", "")))
+            if role is WritingRole.COURT:
+                data = {**data, "writing_basis": WritingBasis.TYPED_BY_SOURCE}
+        return data
 
     @model_validator(mode="after")
     def _spans_within_text(self) -> Self:

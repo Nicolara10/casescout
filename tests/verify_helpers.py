@@ -165,7 +165,7 @@ def world() -> World:
     case_b = make_case(
         2, name="Gamma v. Delta", opinion_ids=[20], citations=[verified("5", "U.S.", "7", 2)]
     )
-    opinion_a = opinion_with_spans(10, 1, TEXT_A, "010combined")
+    opinion_a = opinion_with_spans(10, 1, TEXT_A, "020lead")
     opinion_b = opinion_with_spans(20, 2, TEXT_B, "020lead")
     store = FakeStore(cases={1: case_a, 2: case_b}, opinions={10: opinion_a, 20: opinion_b})
     return World(store, case_a, case_b, opinion_a, opinion_b)

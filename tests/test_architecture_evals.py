@@ -5,7 +5,8 @@
 * Only the composition root imports ``evals``.
 * Third-party: stdlib and pydantic. No heavy ML library at import time.
 * ``world.py`` (the eval harness's one wiring module) alone may also import ``composition`` (to
-  build the agent exactly as the product does) and ``httpx`` (the recording transport that keeps
+  build the agent exactly as the product does), ``ingest`` (to seed the corpus through the REAL
+  per-writing attribution function, Step 18c) and ``httpx`` (the recording transport that keeps
   every source request offline). ``evals/__init__`` never imports it eagerly.
 """
 
@@ -36,7 +37,7 @@ ALLOWED_CASESCOUT = {
     "evals",
 }
 THIRD_PARTY = {"pydantic"}
-WORLD_EXTRA_CASESCOUT = {"composition"}
+WORLD_EXTRA_CASESCOUT = {"composition", "ingest"}
 WORLD_EXTRA_THIRD_PARTY = {"httpx"}
 ML_LIBS = {"chromadb", "sentence_transformers", "torch", "numpy", "scipy", "transformers"}
 
@@ -51,6 +52,7 @@ def test_evals_files_are_discovered():
         "harness.py",
         "report.py",
         "world.py",
+        "attribution.py",
         "index_check.py",
         "__main__.py",
     } <= {p.name for p in EVALS_FILES}
@@ -61,6 +63,8 @@ def test_evals_imports_only_allowed_packages(path):
     bad = []
     is_world = path.name == "world.py"
     allowed = ALLOWED_CASESCOUT | (WORLD_EXTRA_CASESCOUT if is_world else set())
+    if path.name == "attribution.py":  # the H2 gate drives the real ingest attribution function
+        allowed = allowed | {"ingest"}
     third = THIRD_PARTY | (WORLD_EXTRA_THIRD_PARTY if is_world else set())
     for module in sorted(_imported_modules(path.read_text(), _package(path))):
         top = module.split(".")[0]

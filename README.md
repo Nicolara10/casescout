@@ -69,6 +69,15 @@ python -m casescout.ingest statutes --limit 200   # stores the U.S. Code section
 After upgrading the statute parser (a new `parser` stamp, e.g. v2 to v3) re-run that command: older
 stored statutes read as absent until they are fetched again.
 
+Attribution (which text counts as the court's own writing) is versioned. After upgrading,
+recompute it from the stored text. This makes no network request and does not re-embed:
+
+```bash
+python -m casescout.ingest reattribute   # recompute attribution, clear affected stance-cache rows
+```
+
+Until it runs, opinions stored by an older version show no passage (they fail closed).
+
 Each statute is shown with its edition and the date it is current through; when govinfo gave no
 such date the response says the currency is unknown.
 

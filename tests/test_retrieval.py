@@ -320,13 +320,10 @@ def test_retriever_returns_one_hit_per_case_with_at_most_three_chunks(store, vec
     big = next(c for c in result.cases if c.cluster_id == 7)
     assert len(big.chunks) == 3
     assert result.cases == tuple(sorted(result.cases, key=lambda c: -c.score))  # best first
-    top = big.best_passage
+    top = big.best_chunk
     stored = store.get_chunk(top.chunk_id)
-    assert (top.char_start, top.char_end, top.text) == (
-        stored.char_start,
-        stored.char_end,
-        stored.text,
-    )
+    assert (top.char_start, top.char_end) == (stored.char_start, stored.char_end)
+    assert not hasattr(top, "text")  # references only: raw, ungated text does not leave retrieval
     assert big.case.cluster_id == 7
 
 

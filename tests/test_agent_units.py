@@ -12,7 +12,7 @@ from casescout.agent.assemble import MAX_UNCLASSIFIED, assemble
 from casescout.agent.classify import issue_hash
 from casescout.agent.metering import LLMBudgetExceeded, MeteredProvider
 from casescout.agent.selfcheck import Criterion, failed_criteria
-from casescout.agent.signals import clamp_signal
+from casescout.agent.signals import confine_signal
 from casescout.agent.statutes import parse_usc, rank_candidates, resolve, valid_section
 from casescout.analysis.issues import IssueExtractor, PlanFeedback
 from casescout.analysis.verify import VerifiedDraft
@@ -328,10 +328,10 @@ def test_issue_hash_ignores_planner_free_text_but_not_the_matter():
     )
 
 
-# -- good-law clamping ---------------------------------------------------------------------------
+# -- good-law confinement ---------------------------------------------------------------------------
 
 
-def test_clamp_keeps_court_windows_and_drops_dissent_windows(tmp_path):
+def test_confine_keeps_whole_court_windows_and_rejects_cross_boundary_windows(tmp_path):
     from casescout.domain import Span
 
     text = "COURT " * 40 + "\n\nSMITH, J., dissenting.\n\n" + "DISSENT " * 40
@@ -339,25 +339,29 @@ def test_clamp_keeps_court_windows_and_drops_dissent_windows(tmp_path):
     with MetadataStore(tmp_path / "m.sqlite3") as store:
         store.upsert_case(make_case(1, opinion_ids=[10]))
         store.upsert_opinion(
-            make_opinion(10, 1, text, "010combined", [Span(char_start=0, char_end=court_end)])
+            make_opinion(10, 1, text, "020lead", [Span(char_start=0, char_end=court_end)])
         )
 
         def span(a, b):
             return SourceSpan(cluster_id=1, opinion_id=10, start=a, end=b, text=text[a:b])
 
-        straddling = span(court_end - 160, court_end + 60)  # midpoint inside the court's writing
+        inside = span(court_end - 200, court_end - 20)  # wholly inside the court's writing
+        straddling = span(court_end - 160, court_end + 60)  # midpoint inside, but CROSSES the end
         in_dissent = span(court_end + 60, court_end + 300)
         stale = SourceSpan(cluster_id=1, opinion_id=10, start=0, end=5, text="WRONG")
         signal = GoodLawSignal(
             status=GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT,
-            evidence=[straddling, in_dissent, stale],
+            evidence=[inside, straddling, in_dissent, stale],
         )
-        out = clamp_signal(signal, store)
+        out = confine_signal(signal, store)
         assert out.status is GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT
-        assert len(out.evidence) == 1
-        assert out.evidence[0].end <= court_end and out.evidence[0].start == court_end - 160
-        only_dissent = clamp_signal(
-            GoodLawSignal(status=GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT, evidence=[in_dissent]),
+        # the straddling window is REJECTED, not clamped (clamping could drop one anchor and keep
+        # a warning built on the other)
+        assert out.evidence == [inside]
+        only_dissent = confine_signal(
+            GoodLawSignal(
+                status=GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT, evidence=[in_dissent, straddling]
+            ),
             store,
         )
         assert only_dissent.status is GoodLawStatus.UNKNOWN and only_dissent.evidence == []

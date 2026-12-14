@@ -7,11 +7,21 @@ import time
 import pytest
 
 from casescout.domain import Span
-from casescout.ingest import attributable_spans, combined_court_span, normalize_text
+from casescout.ingest import attributable_spans, normalize_text
 from casescout.ingest.attribution import _is_court_start, _is_separate_writing
 
 MAJORITY = "The district court dismissed the complaint, and we affirm for the reasons below."
 DISSENT_BODY = "I would reverse because the plaintiff plainly stated a claim."
+
+
+def lead_spans(text: str) -> list[Span]:
+    """Attribution of ``text`` filed as a typed ``020lead`` record (the only way to get a span)."""
+    return attributable_spans("020lead", text)
+
+
+def combined_spans(text: str) -> list[Span]:
+    """Attribution of ``text`` filed as an untyped ``010combined`` record: always nothing."""
+    return attributable_spans("010combined", text)
 
 
 def _doc(*paragraphs: str) -> str:
@@ -35,7 +45,6 @@ def test_lead_and_unanimous_are_wholly_attributable(type_):
 @pytest.mark.parametrize(
     "type_",
     [
-        "025plurality",
         "030concurrence",
         "035concurrenceinpart",
         "040dissent",
@@ -56,23 +65,43 @@ def test_every_other_type_has_no_attributable_text(type_):
     assert attributable_spans(type_, text) == []
 
 
+def test_plurality_is_withheld_in_18c():
+    text = _doc(MAJORITY, "More reasoning.")
+    assert attributable_spans("025plurality", text) == []  # 18d adds a LABELLED plurality display
+
+
 def test_empty_text_has_no_spans():
     assert attributable_spans("020lead", "") == []
-    assert attributable_spans("010combined", "  \n ") == []
+    assert combined_spans("  \n ") == []
 
 
-# -- combined: positive boundary evidence on both ends -----------------------------------------
+# -- combined records are NEVER authority; typed records are cut at the first cue --------------
 
 
-def test_combined_per_curiam_then_dissent_is_the_span_between():
+def test_a_lead_record_is_cut_at_the_first_separate_writing():
     text = _doc(
         "Counsel for Appellant.", "PER CURIAM.", MAJORITY, "SMITH, J., dissenting.", DISSENT_BODY
     )
-    spans = attributable_spans("010combined", text)
-    body = _span_text(text, spans)
-    assert body.startswith("PER CURIAM.") and body.endswith("below.")
-    assert MAJORITY in body and DISSENT_BODY not in body and "dissenting" not in body
-    assert "Counsel for Appellant" not in body  # the caption before the court's writing is excluded
+    body = _span_text(text, lead_spans(text))
+    assert body.endswith("below.") and MAJORITY in body
+    assert DISSENT_BODY not in body and "dissenting" not in body
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        ("PER CURIAM.", MAJORITY, "SMITH, J., dissenting.", DISSENT_BODY),
+        (MAJORITY, "SMITH, J., dissenting.", DISSENT_BODY),
+        ("SMITH, J., dissenting.", DISSENT_BODY, "PER CURIAM.", MAJORITY),
+        ("PER CURIAM.", MAJORITY),
+        ("PER CURIAM.", MAJORITY, "A separate writing in an unrecognized form.", DISSENT_BODY),
+        ("OPINION OF THE COURT", "WELLS, J.", MAJORITY, "BELL, J., dissenting.", DISSENT_BODY),
+    ],
+)
+def test_a_combined_record_never_yields_a_span_whatever_it_looks_like(doc):
+    text = _doc(*doc)
+    assert combined_spans(text) == []
+    assert attributable_spans("unrecognized", text) == []
 
 
 @pytest.mark.parametrize(
@@ -107,59 +136,29 @@ def test_combined_per_curiam_then_dissent_is_the_span_between():
         ("PER CURIAM.", "QUINCE, J., concurring in result only with opinion."),
     ],
 )
-def test_combined_marker_styles(start, end):
+def test_marker_styles_end_a_lead_record_and_a_leading_syllabus_is_stripped(start, end):
     text = _doc("Syllabus: holdings below.", start, MAJORITY, end, DISSENT_BODY)
-    spans = attributable_spans("010combined", text)
-    body = _span_text(text, spans)
+    body = _span_text(text, lead_spans(text))
     assert MAJORITY in body
     assert DISSENT_BODY not in body and "Syllabus" not in body
 
 
-def test_combined_without_a_start_marker_is_not_attributable():
-    text = _doc(MAJORITY, "SMITH, J., dissenting.", DISSENT_BODY)  # no court-writing start
-    assert combined_court_span(text) is None
-    assert attributable_spans("010combined", text) == []
+def test_a_lead_without_any_marker_stays_whole():
+    # (the cue scan, not a missing start marker, is what restricts a typed record)
+    text = _doc("PER CURIAM.", MAJORITY, "A separate writing in an unrecognized form.")
+    assert lead_spans(text) == [Span(char_start=0, char_end=len(text))]
 
 
-def test_combined_without_an_end_marker_is_not_attributable():
-    # absence of a dissent marker is NOT evidence that the whole text is the court's
-    text = _doc(
-        "PER CURIAM.", MAJORITY, "A separate writing with an unrecognized form.", DISSENT_BODY
-    )
-    assert attributable_spans("010combined", text) == []
-
-
-def test_combined_dissent_before_any_start_marker_is_ambiguous():
+def test_a_dissent_before_any_court_text_leaves_a_lead_with_nothing():
     text = _doc("SMITH, J., dissenting.", DISSENT_BODY, "PER CURIAM.", MAJORITY)
-    assert attributable_spans("010combined", text) == []
+    assert lead_spans(text) == []
 
 
-def test_combined_with_nothing_between_the_markers_is_not_attributable():
-    text = _doc("PER CURIAM.", "SMITH, J., dissenting.", DISSENT_BODY)
-    # the start paragraph itself is the only text before the end: no court writing body at all
-    spans = attributable_spans("010combined", text)
-    assert [text[s.char_start : s.char_end] for s in spans] == ["PER CURIAM."]
-
-
-def test_combined_uses_the_last_start_before_the_first_separate_writing():
-    text = _doc(
-        "OPINION OF THE COURT",
-        "Headnote summary written by the reporter.",
-        "WELLS, J.",
-        MAJORITY,
-        "BELL, J., dissenting.",
-        DISSENT_BODY,
-        "PER CURIAM.",  # a later start (inside the dissent's text) must not widen the span
-    )
-    body = _span_text(text, attributable_spans("010combined", text))
-    assert body.startswith("WELLS, J.") and "Headnote" not in body and DISSENT_BODY not in body
-
-
-def test_combined_span_ends_at_the_first_separate_writing_only():
+def test_a_lead_is_cut_at_the_first_of_several_separate_writings():
     text = _doc(
         "PER CURIAM.", MAJORITY, "ROE, J., concurring.", "My view.", "DOE, J., dissenting.", "No."
     )
-    body = _span_text(text, attributable_spans("010combined", text))
+    body = _span_text(text, lead_spans(text))
     assert "My view" not in body and "No." not in body and MAJORITY in body
 
 
@@ -187,7 +186,7 @@ def test_majority_prose_is_not_a_separate_writing_marker(paragraph):
         "BELL, J., dissenting.",
         "No.",
     )
-    body = _span_text(text, attributable_spans("010combined", text))
+    body = _span_text(text, lead_spans(text))
     assert paragraph in body and "More majority reasoning." in body
 
 
@@ -203,9 +202,10 @@ def test_ordinary_prose_is_not_a_court_start_marker(paragraph):
     assert not _is_court_start(paragraph)
 
 
-def test_markers_only_count_at_the_head_of_a_paragraph():
+def test_markers_inside_a_paragraph_count_too():
+    # the H2 fix: a cue after a sentence end INSIDE a paragraph (a folded <br>) ends the span
     text = _doc(MAJORITY + " SMITH, J., dissenting. " + DISSENT_BODY)
-    assert attributable_spans("010combined", text) == []
+    assert _span_text(text, lead_spans(text)) == MAJORITY
 
 
 # -- hostile input stays bounded ---------------------------------------------------------------
@@ -230,7 +230,8 @@ def test_hostile_inputs_are_handled_in_bounded_time():
     for doc in hostile:
         norm = normalize_text(doc)
         t0 = time.perf_counter()
-        assert attributable_spans("010combined", norm) == []
+        assert combined_spans(norm) == []
+        lead_spans(norm)  # must terminate; the result is irrelevant here
         assert time.perf_counter() - t0 < 10.0  # anti-hang; not a slow-runner tripwire
 
 
@@ -246,7 +247,7 @@ def test_combined_attribution_scales_sub_quadratically():
         best = float("inf")
         for _ in range(3):
             t0 = time.perf_counter()
-            attributable_spans("010combined", doc)
+            lead_spans(doc)
             best = min(best, time.perf_counter() - t0)
         return best
 
@@ -264,8 +265,8 @@ def test_truncated_input_is_handled():
         "SMITH, J.,",
         "J.",
     ):
-        attributable_spans("010combined", text)  # must not raise
-    assert attributable_spans("010combined", "PER CURIAM.\n\nSMITH, J., dissen") == []
+        lead_spans(text)  # must not raise
+    assert combined_spans("PER CURIAM.\n\nSMITH, J., dissen") == []
 
 
 def test_result_spans_are_valid_for_the_opinion_model():
@@ -275,16 +276,16 @@ def test_result_spans_are_valid_for_the_opinion_model():
     Opinion(
         opinion_id=1,
         cluster_id=1,
-        type="010combined",
+        type="020lead",
         text=text,
-        attributable_spans=attributable_spans("010combined", text),
+        attributable_spans=lead_spans(text),
     )
 
 
 # -- B1: Florida / 11th Cir. separate-writing intros must end the court's span -----------------
 
 
-def test_special_concurrence_inside_a_combined_opinion_is_not_attributable():
+def test_special_concurrence_inside_a_lead_is_not_attributable():
     special = "I write separately because the statute of limitations point deserves emphasis."
     text = _doc(
         "PER CURIAM.",
@@ -294,7 +295,7 @@ def test_special_concurrence_inside_a_combined_opinion_is_not_attributable():
         "BELL, J., dissenting.",
         DISSENT_BODY,
     )
-    body = _span_text(text, attributable_spans("010combined", text))
+    body = _span_text(text, lead_spans(text))
     assert MAJORITY in body
     assert special not in body and "concurring" not in body and DISSENT_BODY not in body
 
@@ -359,8 +360,8 @@ def test_a_syllabus_line_that_matches_both_is_never_a_court_start():
 
 def test_a_syllabus_line_does_not_become_the_attributable_span():
     text = _doc(SYLLABUS, "Held: the judgment is affirmed.", "BELL, J., dissenting.", DISSENT_BODY)
-    assert attributable_spans("010combined", text) == []  # no real start: nothing attributable
+    assert lead_spans(text) == []  # the roster line is read as a separate-writing cue at offset 0
     real = _doc(SYLLABUS, "PER CURIAM.", MAJORITY, "BELL, J., dissenting.", DISSENT_BODY)
     # the syllabus line is read as the first separate-writing marker, so the real writing after it
     # is not attributed either (the unsafe direction is attributing too much)
-    assert attributable_spans("010combined", real) == []
+    assert lead_spans(real) == []

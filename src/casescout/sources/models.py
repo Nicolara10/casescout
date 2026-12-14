@@ -165,6 +165,12 @@ class Cluster(_DTO):
         ids = (_id_from_url(u) for u in self.sub_opinions)
         return [i for i in ids if i is not None]
 
+    @property
+    def sub_opinions_all_parsed(self) -> bool:
+        """True only if EVERY listed sub-opinion URL yielded an id. ``sub_opinion_ids`` silently
+        drops an unparseable URL, so its length alone must never be read as a complete count."""
+        return all(_id_from_url(u) is not None for u in self.sub_opinions)
+
 
 class Opinion(_DTO):
     id: int

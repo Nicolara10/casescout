@@ -59,15 +59,16 @@ from enum import StrEnum
 from typing import Final
 from urllib.parse import urlsplit
 
-from casescout.analysis.quotes import MAX_QUOTE_CHARS, verify_span
+from casescout.analysis.quotes import MAX_QUOTE_CHARS, reverify_span, within_eligible
 from casescout.domain import (
     CURRENT_STATUTE_PARSER,
+    DEFAULT_POLICY,
     NOTICE_TEMPLATES,
+    AttributionPolicy,
     BasisCode,
     BindingAssessment,
     BindingStatus,
     Case,
-    Chunk,
     CitationKey,
     CitationStatus,
     CitedStatuteRef,
@@ -152,6 +153,9 @@ class VerificationEvidence(DomainModel):
     # Did the USER select their court? Set by the agent from ``Issue.forum_provenance``, never from
     # the draft. Fails closed (False): without it no forum-dependent binding status survives.
     forum_confirmed: bool = False
+    # Which attribution tiers may count as the court's writing (Step 18c). Set by the agent from
+    # its composition-root policy, never from the draft. Fails closed.
+    attribution_policy: AttributionPolicy = DEFAULT_POLICY
 
 
 # -- what comes out -----------------------------------------------------------------------------
@@ -529,22 +533,9 @@ class _Run:
         ellipsis, inside an attributable writing, at exactly the span's offsets."""
         if span.cluster_id != cluster_id:
             return False
-        opinion = self.stored_text(span)
-        if opinion is None:
-            return False
-        try:
-            chunk = Chunk(
-                chunk_id=f"{opinion.opinion_id}:0",
-                opinion_id=opinion.opinion_id,
-                cluster_id=cluster_id,
-                text=span.text,
-                char_start=span.start,
-                char_end=span.end,
-                attributable=True,
-            )
-        except ValueError:
-            return False
-        return verify_span(cluster_id, chunk, opinion, span.text) == span
+        return reverify_span(
+            span, cluster_id, self.stored_text(span), self.evidence.attribution_policy
+        )
 
     def evidence_span_ok(self, span: SourceSpan) -> bool:
         """Good-law evidence (§12.3): ownership (the opinion belongs to ``span.cluster_id``), exact
@@ -559,10 +550,7 @@ class _Run:
             return False
         if not span.text.strip() or len(span.text) > MAX_EVIDENCE_CHARS:
             return False
-        return any(
-            a.char_start <= span.start and span.end <= a.char_end
-            for a in opinion.attributable_spans
-        )
+        return within_eligible(opinion, span.start, span.end, self.evidence.attribution_policy)
 
     # -- statutes -----------------------------------------------------------------------------
 

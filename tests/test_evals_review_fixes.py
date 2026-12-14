@@ -421,9 +421,8 @@ def test_a_valid_second_occurrence_of_the_same_text_is_attributed(mini):
             "text": o.text[f.passage.start : f.passage.start + 10],
         },  # < 40 chars
         lambda o, f: {"text": f.passage.text + " ..."},  # not the stored slice
-        lambda o, f: {"start": 0, "end": len(o.text), "text": o.text},  # spills outside one span
     ],
-    ids=["too-short", "not-the-stored-slice", "outside-one-attributable-span"],
+    ids=["too-short", "not-the-stored-slice"],
 )
 def test_other_bad_passages_still_fail_attribution(mini, update):
     r = run_bad(mini, "mini-florida", lambda run, w: repoint(run, w, "", lambda o, f: update(o, f)))

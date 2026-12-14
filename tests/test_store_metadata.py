@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from casescout.domain import PrecedentialStatus, Span
+from casescout.domain import PrecedentialStatus, Span, WritingBasis
 from casescout.store import (
     InMemoryVectorStore,
     MetadataStore,
@@ -200,15 +200,16 @@ def test_iter_cases_is_ordered(store):
 
 def test_opinion_round_trip_and_opinion_map(store):
     _seed_case(store, 1)
-    op = make_opinion(10, 1, "abcdefghij", "010combined", [Span(char_start=2, char_end=8)])
+    op = make_opinion(10, 1, "abcdefghij", "020lead", [Span(char_start=2, char_end=8)])
     store.upsert_opinion(op)
     assert store.get_opinion(10) == op
+    assert store.get_opinion(10).writing_basis is WritingBasis.TYPED_BY_SOURCE
     assert store.cluster_for_opinion(10) == 1
     assert store.cluster_for_opinion(999) is None
     assert store.get_opinions_for_cluster(1) == [op]
     store.upsert_opinion(make_opinion(10, 1, "replaced", "020lead"))
     assert store.get_opinion(10).text == "replaced"
-    assert store.get_opinion(10).attributable_spans == []
+    assert store.get_opinion(10).attributable_spans == [Span(char_start=0, char_end=8)]
     assert len(store.get_opinions_for_cluster(1)) == 1
 
 

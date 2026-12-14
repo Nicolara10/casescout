@@ -133,7 +133,7 @@ Only composition roots import `config` / call `get_settings()`: `api/app.py`,
 | `CourtInfo` | `id`, `name`, `system: FEDERAL\|FLORIDA`, `level: SUPREME\|APPELLATE\|TRIAL`, `filed_before: date \| None` (`ca5`: 1981-10-01) |
 | `Citation` | `volume`, `reporter`, `page`, `cluster_id \| None`, `status: VERIFIED_LOCAL\|VERIFIED_LOOKUP\|AMBIGUOUS\|NOT_FOUND\|UNCHECKED` |
 | `Case` | `cluster_id`, `case_name`, `citations`, `court_id`, `date_filed`, `precedential_status`, `cite_count`, `fl_district \| None`, `opinion_ids`, `url` (built from `cluster_id`), `fetched_at` |
-| `Opinion` | `opinion_id`, `cluster_id`, `type` (CourtListener type code), `text` (normalized), `attributable_spans: list[Span]` (§8.3) |
+| `Opinion` | `opinion_id`, `cluster_id`, `type` (CourtListener type code), `text` (normalized), `attributable_spans: list[Span]` (the STORED result; read only through `eligible_spans`, §8.3), `attribution_version`, `writing_basis`, `attribution_outcome`, `author_id`, `per_curiam` |
 | `Chunk` | `chunk_id="{opinion_id}:{n}"`, `opinion_id`, `cluster_id`, `text`, `char_start`, `char_end`, `attributable: bool` |
 | `SourceSpan` | `cluster_id`, `opinion_id`, `start`, `end`, `text`. Only `analysis.quotes` constructs it, after verification |
 | `Statute` | Union: `FederalStatute(title, section, heading, text, source_url, retrieved_at)` \| `CitedStatuteRef(jurisdiction: FEDERAL\|FL, citation_text, source: SourceSpan, text_retrieved: Literal[False])` |
@@ -252,15 +252,65 @@ evals). A test walks the response schema and fails on any bare `str` field.
 1. **Exact match.** The quote must be a contiguous substring of that chunk's opinion text after
    normalization (NFKC, straight quotes and dashes, soft hyphens removed, whitespace collapsed).
    It must be 40–600 characters, with no ellipses.
-2. **Attributable writing.** The match must lie inside `Opinion.attributable_spans`:
+2. **Attributable writing.** The match must lie inside ONE span returned by the single read gate,
+   `domain.attribution.eligible_spans(opinion, policy)` (Step 18c, audit H2). Nothing outside
+   `domain.attribution`, the `Opinion` model, `store.metadata` (persistence) and `ingest` (the
+   writer) may read `Opinion.attributable_spans`; an architecture test enforces it. The gate fails
+   CLOSED: it returns nothing for an outdated `attribution_version`, a confidence tier the policy
+   does not allow, or a record whose type is not court authority.
+
+   Ingest stores **each writing as its own typed record** (CourtListener files every writing of a
+   cluster as a sub-opinion with a `type`, `author_id` and `per_curiam`); a blob is never split on a
+   guess. Authority is decided by the record's type:
 
    | Opinion type | Attributable text |
    | --- | --- |
-   | lead/majority, per curiam, unanimous | the whole writing |
-   | concurrence, dissent, plurality, addendum, etc. | none |
-   | combined (`010combined`) | **Positive boundary evidence required on both ends:** a detected court-writing start (e.g. `PER CURIAM.`, `<NAME>, J., delivered the opinion of the Court`, `OPINION OF THE COURT`) **and** a detected separate-writing marker ending it (e.g. `^\s*[A-Z ,.]+, (C\.\s*)?J\., (dissenting\|concurring)`, "specially concurring"). The span between them is attributable. Absence of a dissent marker is **not** evidence of authorship: if either boundary is missing or ambiguous, nothing is attributable |
+   | lead (`020lead`), unanimous (`015unamimous`) | the court body: any leading reporter syllabus/headnote removed, cut at the first separate-writing marker found ANYWHERE in it (tier `TYPED_BY_SOURCE`). A syllabus-only record, or one whose body start cannot be positively located after the syllabus, is metadata-only |
+   | plurality (`025plurality`) | **none in 18c** (Step 18d adds a labelled plurality display; `writing_role()` still exposes the role) |
+   | dissent (`040dissent`), concurrence (`030concurrence`), concurrence in part (`035concurrenceinpart`, ambiguous), addendum, unknown | none (retained and labelled; never the holding) |
+   | combined (`010combined`) or any untyped / unknown record | **never authority, under any setting.** No span is cut out of a blob: where its separate writing begins cannot be proven, and a dissent in a form the cue grammar misses would be certified as the court's text. Metadata-only; the outcome records why (typed siblings exist, or cluster completeness is UNKNOWN) |
 
-   The researcher confirms the type codes in Step 2.
+   **Whole-span scan.** A separate-writing cue ("BELL, J., dissenting.", "JUSTICE SCALIA, with whom
+   JUSTICE THOMAS joins, dissenting.", "ANDERSON, Circuit Judge, concurring in part and dissenting in
+   part:", an upper-case "DISSENTING OPINION" heading) is searched for at a paragraph head AND anywhere
+   inside a paragraph, in bounded windows around each `dissent`/`concurr` keyword (linear time: every
+   quantifier is bounded; tested at ~90k characters). A cue may end in any punctuation or dash form
+   (`. : ; , -`; normalization turns an em dash into `-`), a paragraph break, or a capitalised next
+   word. A citation parenthetical "(Scalia, J., dissenting)" and "the dissent argues" are not cues. The
+   pre-18c scan looked only at paragraph heads, so a dissent folded into a paragraph could be sliced
+   into the "majority" span.
+
+   **Versioning and tiers.** Every stored opinion carries `attribution_version`
+   (`ATTRIBUTION_VERSION`, currently 2; a row written before versioning reads as 0 = stale),
+   `writing_basis` (only `TYPED_BY_SOURCE` exists) and `attribution_outcome` (a reason code for
+   metrics). `python -m casescout.ingest reattribute` recomputes all of them from the stored text
+   with NO network and no re-embedding, updates `chunks.attributable` (and the vector metadata,
+   advisory), and clears the affected stance-cache rows. It never infers cluster completeness
+   offline. Run it after upgrading.
+
+   **Completeness is UNKNOWN unless proven.** A search hit's opinion/sibling list is not a manifest;
+   only the cluster endpoint (query-time fetch) can prove completeness, and only if every sub-opinion
+   URL parsed to an id, none was cut by the per-cluster cap, and all were fetched. (Combined records
+   are metadata-only either way; this keeps the recorded reason honest and the field ready for a
+   persisted canonical manifest, deferred to the first live ingest.)
+
+   **Re-verify on read.** A cached stance result is keyed by the cluster's attribution fingerprint
+   and its passage is re-verified (`quotes.reverify_span`) against the CURRENT stored opinion and
+   policy on every read; a stale or forged row is a miss. Good-law treatment matching confines BOTH
+   the target mention and the treatment phrase to ONE attributable span (never across a writing
+   boundary) and caps evidence per opinion; a citing case with a listed-but-missing writing makes
+   the scan incomplete (`UNKNOWN`, never "no signal found"). The agent REJECTS (drops) a good-law
+   evidence window that crosses a span boundary rather than clamping it. Retrieval references chunks
+   by id and offsets only and exports no passage text.
+
+   **Withheld, not absent.** When a matching case has no attributable passage, the response lists it
+   as metadata and says passages were WITHHELD (`PASSAGES_WITHHELD`); it never says "no on-point
+   precedent was found" in that case.
+
+   **Known limit.** Post-2018 scraped and all unpublished FL-DCA and 11th Cir. opinions arrive as one
+   untyped `010combined` record, so they get no displayed passage (they are still stored, searchable
+   and listed as candidates). Yield is measured, not gated.
+
 3. **Failure.** The classifier is re-asked once. If it fails again, the case gets **no passage
    and no stance entry** and can appear only in `unclassified_candidates` (store metadata only).
 4. **Label.** The UI shows "Excerpt from the opinion of the court", never "holding". Holding
@@ -280,7 +330,8 @@ DEBUG surface; flagged items are redacted or dropped.
 to a real case is rejected**; (3b) **swapped label: a valid passage from case B submitted for
 case A is rejected**; (4) **a real quote from the dissent part of a combined opinion is
 not accepted as the court's passage**; (4b) a combined opinion with no detected start or no
-detected end boundary yields no attributable span; (5) an unknown label is dropped; (6) a response
+detected end boundary yields no attributable span; (4c) a dissent folded into a paragraph (`<br>`)
+never lies inside any displayable span (the eval harness's zero-dissent gate, Step 18c); (5) an unknown label is dropped; (6) a response
 containing an LLM-authored string fails schema validation.
 
 **8.7 Statutes.** A statute is shown only if govinfo returned its text (`FederalStatute`), or if

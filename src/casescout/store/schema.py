@@ -171,7 +171,33 @@ ALTER TABLE statutes ADD COLUMN current_through TEXT;
 ALTER TABLE statutes ADD COLUMN parser TEXT;
 """
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _V1), (2, _V2))
+# Step 18c (audit H2): every stored writing carries the attribution version and confidence tier
+# that produced its spans, plus its source author. Rows written before this (version 0) are STALE:
+# they yield no attributable text until ``python -m casescout.ingest reattribute`` recomputes them.
+# The stance cache is rebuilt with a ``fingerprint`` of the cluster's attribution state in its key,
+# so a cached result can never outlive a change of text, spans, tier or version (it is only a
+# cache: dropping it loses nothing).
+_V3 = """
+ALTER TABLE opinions ADD COLUMN attribution_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE opinions ADD COLUMN writing_basis TEXT;
+ALTER TABLE opinions ADD COLUMN attribution_outcome TEXT;
+ALTER TABLE opinions ADD COLUMN author_id INTEGER;
+ALTER TABLE opinions ADD COLUMN per_curiam INTEGER;
+
+DROP TABLE stance_cache;
+CREATE TABLE stance_cache (
+    cluster_id INTEGER NOT NULL,
+    issue_hash TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    model TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (cluster_id, issue_hash, prompt_version, model, fingerprint)
+);
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _V1), (2, _V2), (3, _V3))
 
 LATEST_VERSION: int = MIGRATIONS[-1][0]
 

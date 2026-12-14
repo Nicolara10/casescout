@@ -43,6 +43,7 @@ def assemble(
     notice_codes: Sequence[NoticeCode],
     remote_enabled: bool,
     checks_failed: bool,
+    passages_withheld: bool = False,
 ) -> ResearchResponse:
     """``notice_codes`` are the agent's own notices (budget, classify, ...). This adds the "no
     on-point precedent" notices for an empty list, and the operator-gate notice when the remote
@@ -51,10 +52,14 @@ def assemble(
     # No user-selected court: say why binding effect is not stated (fixed notice, never free text).
     if verified.issue.forum_provenance is not ForumProvenance.USER_SELECTED:
         codes.insert(0, NoticeCode.FORUM_UNCONFIRMED)
-    if not verified.supporting:
-        codes.append(NoticeCode.NO_SUPPORTING_FOUND)
-    if not verified.opposing:
-        codes.append(NoticeCode.NO_OPPOSING_FOUND)
+    if passages_withheld:
+        # An empty list may only mean "no passage could be attributed", so never say "none found".
+        codes.append(NoticeCode.PASSAGES_WITHHELD)
+    else:
+        if not verified.supporting:
+            codes.append(NoticeCode.NO_SUPPORTING_FOUND)
+        if not verified.opposing:
+            codes.append(NoticeCode.NO_OPPOSING_FOUND)
     if not remote_enabled and (checks_failed or not verified.supporting or not verified.opposing):
         codes.append(NoticeCode.REMOTE_DISABLED)
     # Say so when a SHOWN statute's currency is unknown (edition/current_through are on each one).

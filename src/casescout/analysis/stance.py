@@ -28,7 +28,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic import create_model as _create_model
 
 from casescout.analysis.prompts import neutralize
-from casescout.analysis.quotes import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, verify_span
+from casescout.analysis.quotes import (
+    MAX_QUOTE_CHARS,
+    MIN_QUOTE_CHARS,
+    verify_span,
+    within_eligible,
+)
+from casescout.domain.attribution import DEFAULT_POLICY, AttributionPolicy
 from casescout.domain.cases import Case, Chunk, Opinion
 from casescout.domain.enums import Stance
 from casescout.domain.issues import Issue
@@ -180,7 +186,9 @@ class StanceClassifier:
         *,
         prompt_version: str = "v1",
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        attribution_policy: AttributionPolicy = DEFAULT_POLICY,
     ) -> None:
+        self._policy = attribution_policy
         self._provider = provider
         self.prompt_version = prompt_version  # part of the agent's stance-cache key
         self._max_tokens = max_tokens
@@ -204,6 +212,7 @@ class StanceClassifier:
             c
             for c in chunks
             if c.attributable
+            and within_eligible(opinion, c.char_start, c.char_end, self._policy)
             and c.opinion_id == opinion.opinion_id
             and c.cluster_id == cluster_id
             and c.text == opinion.text[c.char_start : c.char_end]
@@ -222,7 +231,7 @@ class StanceClassifier:
                 ).value
             except LLMOutputError:
                 return None  # schema-invalid even after the provider's retry: drop the case
-            span = self._verify(cluster_id, by_id[out.chunk_id], opinion, out.quote)
+            span = self._verify(cluster_id, by_id[out.chunk_id], opinion, out.quote, self._policy)
             if span is not None:
                 return StanceResult(
                     cluster_id=cluster_id,
@@ -235,8 +244,14 @@ class StanceClassifier:
         return None
 
     @staticmethod
-    def _verify(cluster_id: int, chunk: Chunk, opinion: Opinion, quote: str) -> SourceSpan | None:
-        span = verify_span(cluster_id, chunk, opinion, quote)
+    def _verify(
+        cluster_id: int,
+        chunk: Chunk,
+        opinion: Opinion,
+        quote: str,
+        policy: AttributionPolicy = DEFAULT_POLICY,
+    ) -> SourceSpan | None:
+        span = verify_span(cluster_id, chunk, opinion, quote, policy)
         if span is None and ("‹" in quote or "›" in quote):
-            span = verify_span(cluster_id, chunk, opinion, _unneutralize(quote))
+            span = verify_span(cluster_id, chunk, opinion, _unneutralize(quote), policy)
         return span

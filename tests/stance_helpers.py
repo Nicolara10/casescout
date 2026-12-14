@@ -25,7 +25,7 @@ TEXT = normalize_opinion_text(f"{MAJ_P1}\n\n{MAJ_P2}\n\nSMITH, J., dissenting.\n
 COURT_END = TEXT.index("SMITH, J., dissenting.")  # court's writing ends where the dissent begins
 
 
-def build(opinion_id: int = 10, cluster_id: int = 1, *, spans=None, type_: str = "010combined"):
+def build(opinion_id: int = 10, cluster_id: int = 1, *, spans=None, type_: str = "020lead"):
     """One opinion with two chunks: the court's writing (attributable) and a dissent."""
     spans = [Span(char_start=0, char_end=COURT_END)] if spans is None else spans
     opinion = make_opinion(opinion_id, cluster_id, TEXT, type_, spans)

@@ -35,7 +35,7 @@ from casescout.agent.lookup import unstored_citation_keys
 from casescout.agent.metering import LLMBudgetExceeded, MeteredProvider
 from casescout.agent.ports import CaseFetcher
 from casescout.agent.selfcheck import Criterion, failed_criteria
-from casescout.agent.signals import clamp_signal
+from casescout.agent.signals import confine_signal
 from casescout.agent.state import (
     AgentRun,
     Candidate,
@@ -49,6 +49,8 @@ from casescout.analysis.issues import IssueExtractor, PlanFeedback, to_issue_sum
 from casescout.analysis.rerank import RerankCandidate, normalize_rrf, rerank
 from casescout.analysis.verify import Draft, DraftCandidate, decide
 from casescout.domain import (
+    DEFAULT_POLICY,
+    AttributionPolicy,
     CitationKey,
     CitationStatus,
     ForumProvenance,
@@ -59,6 +61,7 @@ from casescout.domain import (
     RankedCase,
     ResearchResponse,
     Stance,
+    eligible_spans,
     get_vocab,
 )
 from casescout.graph import CitationGraph, GoodLawChecker, build_inbound_edges, expand
@@ -133,6 +136,7 @@ class ResearchAgent:
         stance_prompt_version: str = "v1",
         plan_max_tokens: int = 1024,
         stance_max_tokens: int = 1024,
+        attribution_policy: AttributionPolicy = DEFAULT_POLICY,
         classify_per_iteration: int = PER_ITERATION,
         max_workers: int = 4,
         clock: Callable[[], float] = time.monotonic,
@@ -153,6 +157,7 @@ class ResearchAgent:
         self._prompt_version = stance_prompt_version
         self._plan_max_tokens = plan_max_tokens
         self._stance_max_tokens = stance_max_tokens
+        self._policy = attribution_policy
         self._per_iteration = classify_per_iteration
         self._max_workers = max_workers
         self._clock = clock
@@ -176,6 +181,7 @@ class ResearchAgent:
             model=self._model,
             prompt_version=self._prompt_version,
             max_tokens=self._stance_max_tokens,
+            attribution_policy=self._policy,
             per_iteration=self._per_iteration,
             max_workers=self._max_workers,
         )
@@ -431,7 +437,7 @@ class ResearchAgent:
         except Exception:  # noqa: BLE001 - a failed caution check must not sink the request
             log.exception("good-law check failed for cluster %s", cluster_id)
             return
-        state.good_law[cluster_id] = clamp_signal(signal, self._store)
+        state.good_law[cluster_id] = confine_signal(signal, self._store, self._policy)
 
     # -- evidence + verify --------------------------------------------------------------------
 
@@ -484,7 +490,10 @@ class ResearchAgent:
             # The verifier's forum backstop reads the ISSUE's provenance (user selection), never the
             # draft (Step 18b, audit H5).
             state.evidence = evidence.model_copy(
-                update={"forum_confirmed": _forum_confirmed(state.issue)}
+                update={
+                    "forum_confirmed": _forum_confirmed(state.issue),
+                    "attribution_policy": self._policy,
+                }
             )
         with self._step(state, "verify") as counts:
             verified, report = decide(draft, state.evidence)
@@ -505,7 +514,8 @@ class ResearchAgent:
         for rc in state.ranked[:GOOD_LAW_TOP]:
             for opinion in self._store.get_opinions_for_cluster(rc.case.cluster_id):
                 texts.extend(
-                    opinion.text[a.char_start : a.char_end] for a in opinion.attributable_spans
+                    opinion.text[a.char_start : a.char_end]
+                    for a in eligible_spans(opinion, self._policy)
                 )
         keys = unstored_citation_keys(self._store, texts, exclude=state.looked_up)
         state.looked_up.update(keys)
@@ -561,7 +571,8 @@ class ResearchAgent:
         for rc in state.ranked[:GOOD_LAW_TOP]:
             for opinion in self._store.get_opinions_for_cluster(rc.case.cluster_id):
                 texts.extend(
-                    opinion.text[a.char_start : a.char_end] for a in opinion.attributable_spans
+                    opinion.text[a.char_start : a.char_end]
+                    for a in eligible_spans(opinion, self._policy)
                 )
         wanted = rank_candidates(texts)  # corpus text only: planner hints never pick or order
         todo = [key for key in wanted if key not in state.statute_cache]
@@ -613,6 +624,7 @@ class ResearchAgent:
                 notice_codes=codes,
                 remote_enabled=self._remote_enabled,
                 checks_failed=bool(state.failed_criteria),
+                passages_withheld="no_attributable_text" in state.unclassified.values(),
             )
 
     # -- trace --------------------------------------------------------------------------------

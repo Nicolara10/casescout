@@ -278,12 +278,19 @@ def test_a_fabricated_quote_fails_both_the_authority_and_attribution_gates(mini)
 
 def test_a_passage_from_a_dissent_is_not_an_attributed_passage(mini):
     def mutate(run: AgentRun, world) -> AgentRun:
-        # Case 11 has a real dissent; point the passage at it. The text exists, the court did not write it.
-        opinion = world.store.get_opinion(110)
+        # Case 11 has a real dissent (its own typed 040dissent record, id 112); point the passage at
+        # it. The text exists, the court did not write it.
+        opinion = world.store.get_opinion(112)
+        assert opinion.type == "040dissent"
         start = opinion.text.index("Respectfully")
         first = next(r for r in run.response.supporting if r.case.cluster_id == 11)
         span = first.passage.model_copy(
-            update={"start": start, "end": len(opinion.text), "text": opinion.text[start:]}
+            update={
+                "opinion_id": 112,
+                "start": start,
+                "end": len(opinion.text),
+                "text": opinion.text[start:],
+            }
         )
         bad = first.model_copy(update={"passage": span})
         sup = [bad if r.case.cluster_id == 11 else r for r in run.response.supporting]

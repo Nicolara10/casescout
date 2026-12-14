@@ -19,8 +19,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Protocol
 
-from casescout.domain import Case, Opinion
-from casescout.ingest.attribution import attributable_spans
+from casescout.domain import ATTRIBUTION_VERSION, Case, Completeness, Opinion
+from casescout.ingest.attribution import Writing, attribute_writings
 from casescout.ingest.chunking import chunk_opinion
 from casescout.ingest.mapping import case_from_cluster, scope_problem
 from casescout.ingest.pipeline import EMBED_BATCH, MAX_OPINIONS_PER_CLUSTER
@@ -65,8 +65,9 @@ def fetch_and_store_cluster(
     court_id = court_resolver(cluster)
     if court_id is None or scope_problem(court_id, cluster.date_filed):
         return None
-    opinions: list[Opinion] = []
-    for opinion_id in list(dict.fromkeys(cluster.sub_opinion_ids))[:MAX_OPINIONS_PER_CLUSTER]:
+    listed = list(dict.fromkeys(cluster.sub_opinion_ids))
+    fetched: list[tuple[int, OpinionDTO, str]] = []
+    for opinion_id in listed[:MAX_OPINIONS_PER_CLUSTER]:
         if not charge():
             break  # budget spent: keep the writings fetched so far
         try:
@@ -76,16 +77,40 @@ def fetch_and_store_cluster(
         if dto.cluster_id is not None and dto.cluster_id != cluster.id:
             raise ValueError(f"opinion {opinion_id} belongs to cluster {dto.cluster_id}")
         text = html_to_text(dto.html_with_citations or "")
-        if not text:
-            continue
-        type_code = dto.type.value if dto.type is not None else "unrecognized"
+        if text:
+            fetched.append((opinion_id, dto, text))
+    # H2: per-writing typed records. The cluster endpoint IS a manifest, but completeness is PROVEN
+    # only if every listed sub-opinion URL parsed to an id (a dropped, unparseable ref must not fake
+    # a complete count), none was cut by the cap, and every one was fetched with text. Otherwise
+    # UNKNOWN. (An untyped combined record is metadata-only either way.)
+    proven = (
+        cluster.sub_opinions_all_parsed
+        and len(listed) == len(cluster.sub_opinions)
+        and len(listed) <= MAX_OPINIONS_PER_CLUSTER
+        and len(fetched) == len(listed)
+    )
+    attributed = attribute_writings(
+        [
+            Writing(oid, dto.type.value if dto.type is not None else "unrecognized", text)
+            for oid, dto, text in fetched
+        ],
+        completeness=Completeness.PROVEN if proven else Completeness.UNKNOWN,
+    )
+    opinions: list[Opinion] = []
+    for opinion_id, dto, text in fetched:
+        result = attributed[opinion_id]
         opinions.append(
             Opinion(
                 opinion_id=opinion_id,
                 cluster_id=cluster.id,
-                type=type_code,
+                type=dto.type.value if dto.type is not None else "unrecognized",
                 text=text,
-                attributable_spans=attributable_spans(type_code, text),
+                attributable_spans=result.spans,
+                attribution_version=ATTRIBUTION_VERSION,
+                writing_basis=result.basis,
+                attribution_outcome=result.outcome,
+                author_id=dto.author_id or None,
+                per_curiam=dto.per_curiam,
             )
         )
     if not opinions:

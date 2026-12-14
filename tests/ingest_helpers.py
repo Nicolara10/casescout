@@ -12,6 +12,7 @@ from casescout.domain import (
     CitationStatus,
     Opinion,
     PrecedentialStatus,
+    Span,
 )
 from casescout.sources import BudgetExhausted, NotFound, RemoteQuery
 from casescout.sources.models import Opinion as OpinionDTO
@@ -46,8 +47,16 @@ def make_case(
 
 
 def make_opinion(
-    opinion_id: int, cluster_id: int, text: str, type_: str = "020lead", spans=()
+    opinion_id: int, cluster_id: int, text: str, type_: str = "020lead", spans=None
 ) -> Opinion:
+    """``spans=None`` mirrors ingest for a court-typed record (the whole text is attributable);
+    pass ``spans=()`` for an explicitly non-attributable record."""
+    if spans is None:
+        spans = (
+            [Span(char_start=0, char_end=len(text))]
+            if type_ in ("020lead", "015unamimous", "025plurality") and text
+            else []
+        )
     return Opinion(
         opinion_id=opinion_id,
         cluster_id=cluster_id,

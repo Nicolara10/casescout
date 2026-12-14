@@ -146,7 +146,7 @@ def test_repeated_quote_falls_back_to_an_attributable_occurrence():
     para = "The same sentence is repeated verbatim in two places within this opinion."
     stored = normalize_opinion_text(f"{para}\n\nSMITH, J., dissenting.\n\n{para}")
     dissent_start = stored.index("SMITH")
-    op = make_opinion(9, 5, stored, "010combined", [Span(char_start=0, char_end=dissent_start)])
+    op = make_opinion(9, 5, stored, "020lead", [Span(char_start=0, char_end=dissent_start)])
     ch = make_chunk(9, 5, 1, stored[dissent_start:], dissent_start)  # points at the dissent copy
     span = verify_span(5, ch, op, para)
     assert span is not None and span.start == 0  # the attributable occurrence, not the dissent's

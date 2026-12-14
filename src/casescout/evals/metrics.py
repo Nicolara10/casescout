@@ -53,7 +53,7 @@ from urllib.parse import parse_qsl, unquote_plus
 from pydantic import BaseModel, ConfigDict, Field
 
 from casescout.agent import AgentRun
-from casescout.analysis.quotes import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
+from casescout.analysis.quotes import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, within_eligible
 from casescout.domain import (
     BaselineReport,
     Case,
@@ -235,10 +235,7 @@ def _passage_attributed(ranked: RankedCase, store: MetadataStore) -> bool:
         and opinion.text[span.start : span.end] == span.text
         and MIN_QUOTE_CHARS <= len(span.text) <= MAX_QUOTE_CHARS
         and not any(e in span.text for e in _ELLIPSES)
-        and any(
-            a.char_start <= span.start and span.end <= a.char_end
-            for a in opinion.attributable_spans
-        )
+        and within_eligible(opinion, span.start, span.end)
     )
 
 

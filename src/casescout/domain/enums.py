@@ -157,3 +157,6 @@ class NoticeCode(StrEnum):
     STATUTE_CURRENCY_UNKNOWN = "STATUTE_CURRENCY_UNKNOWN"
     # The user did not select their court, so binding effect was not assessed (Step 18b, audit H5).
     FORUM_UNCONFIRMED = "FORUM_UNCONFIRMED"
+    # Some matching cases have no passage because their opinion text could not be attributed to the
+    # court (an untyped combined record, a plurality, a syllabus-only record). NOT "no precedent".
+    PASSAGES_WITHHELD = "PASSAGES_WITHHELD"

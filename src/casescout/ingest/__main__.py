@@ -7,6 +7,7 @@ are selected (the defaults for this real tool); ``--dry-run`` touches neither th
 
     python -m casescout.ingest --seeds my_seeds.toml --limit 20
     python -m casescout.ingest statutes --limit 200   # offline statute preload (local-only mode)
+    python -m casescout.ingest reattribute            # recompute stored attribution (no network)
     CASESCOUT_EMBEDDER=hashing CASESCOUT_VECTOR_STORE=memory python -m casescout.ingest --dry-run
 """
 
@@ -100,6 +101,40 @@ def run_statutes_command(argv: Sequence[str]) -> int:
     return 1 if report.errors else 0
 
 
+def run_reattribute_command(argv: Sequence[str]) -> int:
+    """``python -m casescout.ingest reattribute``: recompute stored attribution (NO network)."""
+    from casescout.ingest.reattribute import run_reattribute
+
+    parser = argparse.ArgumentParser(
+        prog="python -m casescout.ingest reattribute",
+        description=(
+            "Recompute every stored opinion's attributable spans under the current attribution "
+            "version, from the stored text (no network, no re-embedding), and clear the affected "
+            "stance-cache entries."
+        ),
+    )
+    parser.add_argument(
+        "--skip-vectors",
+        action="store_true",
+        help="do not update the vector store's attributable metadata (advisory; reads are gated)",
+    )
+    args = parser.parse_args(list(argv))
+    logging.basicConfig(level=logging.WARNING)
+    try:
+        settings = get_settings()
+        logging.getLogger("casescout").setLevel(settings.log_level.upper())
+        vectors: VectorStore | None = None
+        if not args.skip_vectors:
+            vectors = build_vector_store(settings, build_embedder(settings, offline=True))
+        with MetadataStore(settings.metadata_db_file) as store:
+            report = run_reattribute(store, vectors)
+    except (RuntimeError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(report.summary())
+    return 0
+
+
 def _print_plan(seeds_path: Path | None) -> int:
     seeds = load_seeds(seeds_path)
     registry = get_courts()
@@ -131,6 +166,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] == "statutes":
         return run_statutes_command(raw[1:])
+    if raw and raw[0] == "reattribute":
+        return run_reattribute_command(raw[1:])
     parser = argparse.ArgumentParser(prog="python -m casescout.ingest", description=__doc__)
     parser.add_argument("--seeds", type=Path, help="seeds TOML (default: the packaged starter)")
     parser.add_argument("--limit", type=int, help="stop after ingesting this many clusters")

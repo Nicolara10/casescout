@@ -24,7 +24,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 
-from casescout.domain import CURRENT_STATUTE_PARSER, FederalStatute
+from casescout.domain import (
+    CURRENT_STATUTE_PARSER,
+    DEFAULT_POLICY,
+    AttributionPolicy,
+    FederalStatute,
+    eligible_spans,
+)
 from casescout.domain.usc import StatuteKey, count_usc
 from casescout.sources import SourceError
 from casescout.sources.models import UscSection
@@ -59,7 +65,9 @@ class StatutePreloadReport:
         )
 
 
-def corpus_statute_counts(store: MetadataStore) -> Counter[StatuteKey]:
+def corpus_statute_counts(
+    store: MetadataStore, policy: AttributionPolicy = DEFAULT_POLICY
+) -> Counter[StatuteKey]:
     """``Counter[(title, section)]`` over the attributable writings of every stored opinion."""
 
     def texts() -> Iterator[str]:
@@ -67,17 +75,21 @@ def corpus_statute_counts(store: MetadataStore) -> Counter[StatuteKey]:
             opinion = store.get_opinion(opinion_id)
             if opinion is None:
                 continue
-            for span in opinion.attributable_spans:
+            for span in eligible_spans(opinion, policy):
                 yield opinion.text[span.char_start : span.char_end]
 
     return count_usc(texts())
 
 
 def run_statute_preload(
-    store: MetadataStore, source: StatuteFetcher, *, limit: int | None = DEFAULT_LIMIT
+    store: MetadataStore,
+    source: StatuteFetcher,
+    *,
+    limit: int | None = DEFAULT_LIMIT,
+    policy: AttributionPolicy = DEFAULT_POLICY,
 ) -> StatutePreloadReport:
     report = StatutePreloadReport()
-    counts = corpus_statute_counts(store)
+    counts = corpus_statute_counts(store, policy)
     ranked: list[StatuteKey] = [
         key for key, _n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]

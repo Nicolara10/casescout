@@ -272,7 +272,6 @@ class HybridRetriever:
                     opinion_id=chunk.opinion_id,
                     char_start=chunk.char_start,
                     char_end=chunk.char_end,
-                    text=chunk.text,
                     score=fc.score,
                     matched_by=fc.matched_by,
                 )

@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final, Protocol
 
-from casescout.domain import Opinion
-from casescout.ingest.attribution import attributable_spans
+from casescout.domain import ATTRIBUTION_VERSION, Completeness, Opinion
+from casescout.ingest.attribution import Writing, attribute_writings
 from casescout.ingest.chunking import chunk_opinion
 from casescout.ingest.mapping import caption_district, case_from_hit, scope_problem
 from casescout.ingest.seeds import QueryPlan, Seed, plan_queries
@@ -230,14 +230,13 @@ class _Ingestor:
         problem = scope_problem(hit.court_id, hit.date_filed)
         if problem:
             return problem
-        opinion_ids = list(dict.fromkeys([o.id for o in hit.opinions] + list(hit.sibling_ids)))[
-            :MAX_OPINIONS_PER_CLUSTER
-        ]
+        listed = list(dict.fromkeys([o.id for o in hit.opinions] + list(hit.sibling_ids)))
+        opinion_ids = listed[:MAX_OPINIONS_PER_CLUSTER]
         if not opinion_ids:
             return "cluster lists no opinions"
         if not (hit.case_name or hit.case_name_full or "").strip():
             return "cluster has no case name"
-        opinions: list[Opinion] = []
+        fetched: list[tuple[int, OpinionDTO, str]] = []
         for opinion_id in opinion_ids:
             try:
                 dto = self.client.get_opinion(opinion_id)
@@ -250,18 +249,38 @@ class _Ingestor:
             if not text:
                 logger.info("opinion %s has no text; skipping that writing", opinion_id)
                 continue
-            type_code = dto.type.value if dto.type is not None else "unrecognized"
+            fetched.append((opinion_id, dto, text))
+        if not fetched:
+            return "no opinion text available"
+        # H2: every writing is stored as its OWN typed record. An untyped combined record is only
+        # ever a sole, completely stored one (a missing sibling could be the hidden dissent).
+        # The search hit lists writings (opinions + siblings), but that is NOT a canonical manifest
+        # of the cluster, so completeness is UNKNOWN here (fail closed); only a manifest from the
+        # real cluster endpoint could prove it (deferred to the first live ingest).
+        attributed = attribute_writings(
+            [
+                Writing(oid, dto.type.value if dto.type is not None else "unrecognized", text)
+                for oid, dto, text in fetched
+            ],
+            completeness=Completeness.UNKNOWN,
+        )
+        opinions: list[Opinion] = []
+        for opinion_id, dto, text in fetched:
+            result = attributed[opinion_id]
             opinions.append(
                 Opinion(
                     opinion_id=opinion_id,
                     cluster_id=hit.cluster_id,
-                    type=type_code,
+                    type=dto.type.value if dto.type is not None else "unrecognized",
                     text=text,
-                    attributable_spans=attributable_spans(type_code, text),
+                    attributable_spans=result.spans,
+                    attribution_version=ATTRIBUTION_VERSION,
+                    writing_basis=result.basis,
+                    attribution_outcome=result.outcome,
+                    author_id=dto.author_id or None,
+                    per_curiam=dto.per_curiam,
                 )
             )
-        if not opinions:
-            return "no opinion text available"
 
         case = case_from_hit(
             hit,

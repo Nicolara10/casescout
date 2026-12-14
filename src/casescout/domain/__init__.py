@@ -1,5 +1,16 @@
 """Pure domain types. Imports only stdlib, pydantic, and other ``casescout.domain`` modules."""
 
+from casescout.domain.attribution import (
+    ATTRIBUTION_VERSION,
+    DEFAULT_POLICY,
+    AttributionOutcome,
+    AttributionPolicy,
+    Completeness,
+    WritingBasis,
+    WritingRole,
+    eligible_spans,
+    writing_role,
+)
 from casescout.domain.base import TemplateText
 from casescout.domain.cases import Case, Chunk, Citation, Opinion, cluster_url
 from casescout.domain.citations import REPORTERS, CitationKey
@@ -66,6 +77,15 @@ from casescout.domain.templates import NOTICE_TEMPLATES, is_template_text
 from casescout.domain.vocab import TermId, VocabTerm, get_vocab, load_vocab
 
 __all__ = [
+    "ATTRIBUTION_VERSION",
+    "DEFAULT_POLICY",
+    "AttributionOutcome",
+    "AttributionPolicy",
+    "Completeness",
+    "WritingBasis",
+    "WritingRole",
+    "eligible_spans",
+    "writing_role",
     "DISCLAIMER",
     "GOOD_LAW_CAUTION",
     "NOTICE_TEMPLATES",
