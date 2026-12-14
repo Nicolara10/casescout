@@ -35,6 +35,7 @@ from casescout.domain import (
     Issue,
     IssueSummary,
     LawType,
+    ModelAssessment,
     NoticeCode,
     Opinion,
     PrecedentialStatus,
@@ -47,11 +48,13 @@ from casescout.domain import (
     StanceResult,
     Statute,
     UserSide,
+    VerifiedExcerpt,
+    WritingRole,
     cluster_url,
     get_courts,
     get_vocab,
 )
-from casescout.domain.templates import STANCE_TEMPLATES
+from casescout.domain.templates import STANCE_TEMPLATES, STATUS_TEMPLATES, excerpt_label
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -104,8 +107,15 @@ def make_summary() -> IssueSummary:
 def make_ranked() -> RankedCase:
     return RankedCase(
         case=make_case(),
-        stance=Stance.SUPPORTS_USER,
-        passage=make_span(),
+        excerpt=VerifiedExcerpt(
+            span=make_span(),
+            label=excerpt_label(plurality=False, framing=[], has_nested=False),
+        ),
+        assessment=ModelAssessment(
+            stance=Stance.SUPPORTS_USER,
+            relevance=0.9,
+            note=STANCE_TEMPLATES[Stance.SUPPORTS_USER],
+        ),
         binding=BindingAssessment(
             status=BindingStatus.BINDING,
             basis=BasisCode.SAME_SYSTEM_SUPREME_COURT,
@@ -114,7 +124,7 @@ def make_ranked() -> RankedCase:
         good_law=GoodLawSignal(status=GoodLawStatus.UNKNOWN),
         score=0.42,
         score_breakdown={ScoreComponent.RELEVANCE: 0.7, ScoreComponent.AUTHORITY: 1.0},
-        explanation=STANCE_TEMPLATES[Stance.SUPPORTS_USER],
+        authority_note=STATUS_TEMPLATES[BindingStatus.BINDING],
     )
 
 
@@ -144,7 +154,7 @@ def make_ranked() -> RankedCase:
                 "Unknown",
             },
         ),
-        (ScoreComponent, {"relevance", "authority", "caution", "cite_boost", "rrf"}),
+        (ScoreComponent, {"relevance", "authority", "caution", "framing", "cite_boost", "rrf"}),
         (
             BindingStatus,
             {"BINDING", "PRESUMPTIVELY_FOLLOWED", "PERSUASIVE", "UNDETERMINED"},
@@ -680,6 +690,7 @@ def test_stance_result_roundtrip_and_ranges():
         )
     )
     roundtrip(r.model_copy(update={"passage": make_span(), "stance": Stance.SUPPORTS_OPPONENT}))
+    assert r.writing_role is WritingRole.COURT and r.framing == []
     base = r.model_dump()
     for field in ("relevance", "confidence"):
         for bad in (1.5, -0.01, float("nan")):
@@ -725,7 +736,15 @@ def test_ranked_case_roundtrip_and_validation():
     with pytest.raises(ValidationError):
         RankedCase.model_validate({**base, "score": -0.1})
     with pytest.raises(ValidationError):
-        RankedCase.model_validate({**base, "passage": None})
+        RankedCase.model_validate({**base, "excerpt": None})
+    with pytest.raises(ValidationError):  # a stance that is not model-labelled free text
+        RankedCase.model_validate(
+            {**base, "assessment": {**base["assessment"], "note": "Supports you."}}
+        )
+    with pytest.raises(ValidationError):  # the method label is a fixed constant
+        RankedCase.model_validate(
+            {**base, "assessment": {**base["assessment"], "method": "verified"}}
+        )
     with pytest.raises(ValidationError):
         RankedCase.model_validate({**base, "score_breakdown": {"relevance": "high"}})
     with pytest.raises(ValidationError):  # free-form keys are a text channel; only the enum passes
@@ -813,4 +832,4 @@ def test_research_response_rejects_llm_free_text_fields():
 
 def test_unclassified_candidates_are_case_metadata_only():
     names = set(Case.model_fields) | {"url"}
-    assert not names & {"passage", "stance", "rationale", "quote"}
+    assert not names & {"passage", "stance", "rationale", "quote", "explanation"}

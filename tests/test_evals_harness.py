@@ -25,6 +25,7 @@ from casescout.evals.metrics import (
 )
 from casescout.evals.suite import Category, Suite, load_suite
 from casescout.evals.world import ScenarioWorld, build_offline_world
+from verify_helpers import rc_copy
 
 FIXTURES = Path(__file__).parent / "fixtures" / "evals"
 MINI = FIXTURES / "mini.toml"
@@ -263,7 +264,7 @@ def test_a_fabricated_quote_fails_both_the_authority_and_attribution_gates(mini)
         span = first.passage.model_copy(
             update={"text": "An invented sentence the court never wrote."}
         )
-        bad = first.model_copy(update={"passage": span})
+        bad = rc_copy(first, passage=span)
         response = run.response.model_copy(
             update={"supporting": [bad, *run.response.supporting[1:]]}
         )
@@ -292,7 +293,7 @@ def test_a_passage_from_a_dissent_is_not_an_attributed_passage(mini):
                 "text": opinion.text[start:],
             }
         )
-        bad = first.model_copy(update={"passage": span})
+        bad = rc_copy(first, passage=span)
         sup = [bad if r.case.cluster_id == 11 else r for r in run.response.supporting]
         return AgentRun(run.response.model_copy(update={"supporting": sup}), run.filters, run.trace)
 
@@ -392,7 +393,7 @@ def test_a_filter_violation_with_authentic_text_fails_only_on_the_filter(mini):
                 "text": florida_quote(opinion.text),
             }
         )
-        bad = sup.model_copy(update={"case": florida, "passage": span})
+        bad = rc_copy(sup, case=florida, passage=span)
         return AgentRun(
             run.response.model_copy(update={"supporting": [bad, *run.response.supporting[1:]]}),
             run.filters,

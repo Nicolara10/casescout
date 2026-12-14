@@ -12,7 +12,8 @@ sub-opinion record with a ``type``. Ingest stores every record and classifies it
 | ``020lead``, ``015unamimous``          | court authority: the record's COURT BODY, i.e. with any  |
 |                                       | leading reporter syllabus/headnote removed, cut at the   |
 |                                       | first separate-writing marker anywhere in it             |
-| ``025plurality``                      | NOT displayed in 18c (18d adds a labelled display)       |
+| ``025plurality``                      | like a court writing (same body/syllabus/cut rules); it  |
+|                                       | is DISPLAYED only LABELLED a plurality (Step 18d)        |
 | ``030concurrence``, ``040dissent``,   | NOT authority (kept, labelled, never shown as the        |
 | ``035concurrenceinpart``              | holding); a concurrence-in-part is ambiguous             |
 | ``010combined`` / unknown             | NEVER authority, under any setting (see below)           |
@@ -289,13 +290,14 @@ def _body_start(text: str, anchor: int) -> int | None:
 def attribute_record(type_code: str, text: str) -> Attribution:
     """Per-record attribution from the record's TYPE and text (no cluster context).
 
-    Only a court-typed record (lead/unanimous) can yield a span, and never beyond its court body:
+    Only a court-typed record (lead/unanimous) or a plurality (shown only labelled, Step 18d) can
+    yield a span, and never beyond its court body:
     leading syllabus removed, cut at the first separate-writing cue found anywhere.
     """
     if not text.strip():
         return Attribution([], None, AttributionOutcome.EMPTY)
     role = writing_role(type_code)
-    if role is WritingRole.COURT:
+    if role in (WritingRole.COURT, WritingRole.PLURALITY):
         base = 0
         anchor = _syllabus_anchor(text)
         if anchor is not None:
@@ -318,8 +320,6 @@ def attribute_record(type_code: str, text: str) -> Attribution:
         return Attribution(
             [Span(char_start=base, char_end=end)], WritingBasis.TYPED_BY_SOURCE, outcome
         )
-    if role is WritingRole.PLURALITY:
-        return Attribution([], None, AttributionOutcome.PLURALITY_WITHHELD)
     if role is WritingRole.COMBINED:
         return Attribution([], None, AttributionOutcome.COMBINED_NOT_AUTHORITY)
     return Attribution([], None, AttributionOutcome.NOT_AUTHORITY)

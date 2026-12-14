@@ -65,9 +65,10 @@ def test_every_other_type_has_no_attributable_text(type_):
     assert attributable_spans(type_, text) == []
 
 
-def test_plurality_is_withheld_in_18c():
+def test_plurality_is_attributed_like_a_court_writing_for_a_labelled_display():
     text = _doc(MAJORITY, "More reasoning.")
-    assert attributable_spans("025plurality", text) == []  # 18d adds a LABELLED plurality display
+    spans = attributable_spans("025plurality", text)
+    assert spans and spans == attributable_spans("020lead", text)  # shown only labelled (18d)
 
 
 def test_empty_text_has_no_spans():

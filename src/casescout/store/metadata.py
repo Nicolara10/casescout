@@ -694,14 +694,11 @@ class MetadataStore:
         """Every stored case's cluster ID."""
         return [int(r[0]) for r in self._conn.execute("SELECT cluster_id FROM cases ORDER BY 1")]
 
-    def cluster_by_citation(self, volume: str, reporter: str, page: str) -> int | None:
-        """The stored case whose own reporter citation is ``volume reporter page``, if any.
-
-        Reverse-looks-up the ``citations`` table (exact match first; then ignoring spaces in the
-        reporter, so ``So.2d`` finds ``So. 2d``). The answer is the holding row's ``cluster_id``
-        (always a row in ``cases``). Several held cases can share one page (Florida DCA table
-        affirmances, duplicate clusters); if more than one distinct case matches, the citation is
-        ambiguous and the result is ``None`` (no edge beats a possibly wrong one).
+    def citation_clusters(self, volume: str, reporter: str, page: str) -> list[int]:
+        """Up to TWO distinct stored cases whose own reporter citation is ``volume reporter page``
+        (exact match first; then ignoring spaces in the reporter, so ``So.2d`` finds ``So. 2d``).
+        Empty = no such case; two entries = AMBIGUOUS (several held cases can share one page: Florida
+        DCA table affirmances, duplicate clusters). Lets a caller tell "not found" from "ambiguous".
         """
         sql = (
             "SELECT DISTINCT cluster_id FROM citations WHERE volume = ? AND {} AND page = ? LIMIT 2"
@@ -713,7 +710,17 @@ class MetadataStore:
                 sql.format("REPLACE(reporter, ' ', '') = ?"),
                 (volume, reporter.replace(" ", ""), page),
             ).fetchall()
-        return int(rows[0][0]) if len(rows) == 1 else None
+        return [int(r[0]) for r in rows]
+
+    def cluster_by_citation(self, volume: str, reporter: str, page: str) -> int | None:
+        """The stored case whose own reporter citation is ``volume reporter page``, if any.
+
+        The answer is the holding row's ``cluster_id`` (always a row in ``cases``). If more than one
+        distinct case matches, the citation is ambiguous and the result is ``None`` (no edge beats a
+        possibly wrong one); use :meth:`citation_clusters` to tell that from "not found".
+        """
+        found = self.citation_clusters(volume, reporter, page)
+        return found[0] if len(found) == 1 else None
 
     # -- opinions --------------------------------------------------------------------------
 

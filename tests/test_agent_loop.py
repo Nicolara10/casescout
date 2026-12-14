@@ -46,7 +46,12 @@ def test_happy_path_end_to_end(tmp_path):
         assert opinion is not None and opinion.cluster_id == rc.case.cluster_id
         assert opinion.text[rc.passage.start : rc.passage.end] == rc.passage.text
         assert rc.passage.text == QUOTES[rc.case.cluster_id]
-        assert rc.explanation  # template text
+        assert rc.authority_note and rc.excerpt.label  # template text
+        # the two parts are separate: provable excerpt vs a labelled model assessment
+        assert rc.excerpt.span is rc.passage or rc.excerpt.span == rc.passage
+        assert rc.assessment.note.startswith("Model assessment (not verified)")
+        assert rc.assessment.method == "model-assessed"
+        assert "supports" not in (rc.assessment.note + rc.authority_note + rc.excerpt.label).lower()
     # binding + good-law present and heuristic
     assert any(r.binding.status is BindingStatus.BINDING for r in response.supporting)
     assert all(r.good_law.method == "heuristic-v1" for r in response.supporting)
@@ -87,7 +92,7 @@ def test_response_has_no_free_text_and_no_rationale(tmp_path):
     for path, text in walk_strings(dump):
         if path.startswith(".notices"):
             assert text in allowed_templates, (path, text)
-        if path.endswith(".explanation"):
+        if path.endswith((".authority_note", ".note", ".label")):
             from casescout.domain import is_template_text
 
             assert is_template_text(text), (path, text)
@@ -127,11 +132,17 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
         CourtLevel,
         CourtSystem,
         ForumProvenance,
+        FramingCue,
         GoodLawStatus,
         LawType,
+        NestedKind,
+        NestedPart,
+        NestedStatus,
         PrecedentialStatus,
         StatuteParser,
         UserSide,
+        WritingBasis,
+        WritingRole,
         cluster_url,
         get_vocab,
         is_template_text,
@@ -144,8 +155,12 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
         "level": set(CourtLevel),
         "forum_provenance": set(ForumProvenance),
         "stance": set(Stance),
-        "status": set(BindingStatus) | set(GoodLawStatus),
+        "status": set(BindingStatus) | set(GoodLawStatus) | set(NestedStatus),
         "basis": set(BasisCode),
+        "role": set(WritingRole),
+        "writing_basis": set(WritingBasis),
+        "kind": set(NestedKind),
+        "part": set(NestedPart),
         "precedential_status": set(PrecedentialStatus),
     }
     closed_values = {k: {str(v.value) for v in vs} for k, vs in closed.items()}
@@ -169,12 +184,14 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
             ok = text == DISCLAIMER
         elif tokens[0] == "notices":
             ok = text in NOTICE_TEMPLATES.values()
-        elif leaf == "explanation":
+        elif leaf in ("label", "note", "authority_note"):
             ok = is_template_text(text)
+        elif grand == "framing":
+            ok = text in {str(c.value) for c in FramingCue}
         elif leaf == "caution":
             ok = text == GOOD_LAW_CAUTION
         elif leaf == "method":
-            ok = text == "heuristic-v1"
+            ok = text == ("model-assessed" if grand == "assessment" else "heuristic-v1")
         elif grand == "conditions":
             ok = text in conditions
         elif grand == "area_terms":
@@ -253,9 +270,15 @@ def test_the_provenance_walk_catches_each_kind_of_leak(tmp_path):
         return provenance_violations(d, world, SITUATION)
 
     assert tampered(lambda d: d["supporting"][0]["case"].update(case_name="An invented v. Case"))
-    assert tampered(lambda d: d["supporting"][0]["passage"].update(text="x" * 50))
+    assert tampered(lambda d: d["supporting"][0]["excerpt"]["span"].update(text="x" * 50))
     assert tampered(lambda d: d.update(notices=["The model thinks you win."]))
-    assert tampered(lambda d: d["supporting"][0].update(explanation="Clearly good law."))
+    assert tampered(lambda d: d["supporting"][0].update(authority_note="Clearly good law."))
+    assert tampered(lambda d: d["supporting"][0]["assessment"].update(note="This supports you."))
+    assert tampered(
+        lambda d: d["supporting"][0]["excerpt"].update(label="This proves the holding.")
+    )
+    assert tampered(lambda d: d["supporting"][0]["excerpt"]["framing"].append("A free flag"))
+    assert tampered(lambda d: d["supporting"][0]["assessment"].update(method="verified"))
     assert tampered(lambda d: d["issue"].update(user_input_echo="not what the user typed"))
     assert tampered(lambda d: d["opposing"][0]["good_law"].update(caution="Good law."))
     assert tampered(lambda d: d["unclassified_candidates"][0].update(case_name=RATIONALE))

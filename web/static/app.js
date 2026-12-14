@@ -55,7 +55,8 @@
     NOT_BINDING_COURT: "Basis: this court's decisions do not bind your forum.",
     NON_PRECEDENTIAL: "Basis: non-precedential decision.",
     INSUFFICIENT_INPUT: "Basis: forum, district, or law type not sufficiently identified.",
-    FORUM_NOT_CONFIRMED: "Basis: your court was not selected, so binding effect was not determined."
+    FORUM_NOT_CONFIRMED: "Basis: your court was not selected, so binding effect was not determined.",
+    PLURALITY_OPINION: "Basis: the excerpt is from a plurality opinion, so binding effect was not determined."
   };
   var CONDITION_TEXT = {
     SUBJECT_TO_SCOTUS: "Subject to controlling U.S. Supreme Court authority.",
@@ -73,6 +74,60 @@
     POSSIBLE_NEGATIVE_TREATMENT: "chip-caution",
     UNKNOWN: "chip-unknown"
   };
+  // Step 18d (audit H3): the card has TWO separate parts. The VERIFIED EXCERPT is provable: its text
+  // appears word for word in the court's opinion. The MODEL ASSESSMENT (which side the excerpt
+  // favors, how relevant it is) is the model's opinion and is always labelled so. The wording of
+  // every table below mirrors casescout.domain.templates; a Python test fails if they drift.
+  var STANCE_TEXT = {
+    SUPPORTS_USER: "Model assessment (not verified): this excerpt appears to favor your position. Read it in context.",
+    SUPPORTS_OPPONENT: "Model assessment (not verified): this excerpt appears to favor the opposing position. Read it in context.",
+    NEUTRAL: "Model assessment (not verified): this excerpt is relevant but does not clearly favor either side. Read it in context."
+  };
+  var EXCERPT_TEXT = {
+    VERIFIED: "Verified excerpt: this text appears word for word in the court's opinion. Whether it states the court's holding was not verified.",
+    PLURALITY: "This excerpt is from a plurality opinion, which is not a majority opinion of the court.",
+    NESTED: "Case names and citations in this text are the court's own and were not independently checked; a citation marked as found in the local corpus was matched by its reporter citation only."
+  };
+  var FRAMING_TEXT = {
+    PARTY_ARGUMENT: "This excerpt may describe a party's argument rather than the court's own reasoning; read it in context.",
+    REJECTION: "This excerpt is near language suggesting the court may be rejecting a position; read it in context.",
+    HYPOTHETICAL: "This excerpt is near hypothetical language, such as assuming a point without deciding it; read it in context.",
+    SEPARATE_WRITING_REFERENCE: "This excerpt refers to a separate opinion, such as a dissent or concurrence; read it in context.",
+    LOWER_COURT: "This excerpt may describe a lower court's ruling rather than this court's own; read it in context."
+  };
+  var FRAMING_LABELS = {
+    PARTY_ARGUMENT: "May describe a party's argument",
+    REJECTION: "Near language the court may reject",
+    HYPOTHETICAL: "Near hypothetical language",
+    SEPARATE_WRITING_REFERENCE: "Refers to a separate opinion",
+    LOWER_COURT: "May describe a lower court's ruling"
+  };
+  var ROLE_LABELS = {
+    COURT: "Opinion of the court",
+    PLURALITY: "Plurality opinion"
+  };
+  var ROLE_CLASSES = {
+    COURT: "badge-court",
+    PLURALITY: "badge-plurality"
+  };
+  var NESTED_LABELS = {
+    IN_CORPUS: "found in the local corpus",
+    NOT_CHECKED: "not independently checked"
+  };
+  var PART_HEADINGS = {
+    EXCERPT: "Verified excerpt",
+    ASSESSMENT: "Model assessment (not verified)",
+    RELEVANCE: "Relevance (model-assessed): "
+  };
+  var COLUMN_TITLES = {
+    SUPPORT: "May help you (model-assessed)",
+    OPPOSE: "Opposing side may cite (model-assessed)"
+  };
+  var EMPTY_TEXT = {
+    SUPPORT: "No cases that may help you were found.",
+    OPPOSE: "No cases the opposing side may cite were found."
+  };
+
   var GOOD_LAW_TEXT = {
     NO_NEGATIVE_SIGNAL_FOUND: "No negative treatment signal was found by the heuristic check.",
     UNKNOWN: "Negative treatment was not checked or could not be resolved.",
@@ -209,15 +264,15 @@
     return frag;
   }
 
-  function caseLink(caseData) {
+  function caseLink(caseData, label) {
     var href = safeCaseUrl(caseData.cluster_id);
     if (!href) {
       return null;
     }
-    return externalLink(href, "View on CourtListener");
+    return externalLink(href, label || "View on CourtListener");
   }
 
-  function bindingBlock(binding) {
+  function bindingBlock(binding, role) {
     var box = el("div", "binding");
     if (!isObject(binding)) {
       return box;
@@ -233,7 +288,9 @@
     if (has(BASIS_TEXT, binding.basis)) {
       box.appendChild(el("p", "explanation", BASIS_TEXT[binding.basis]));
     }
-    var conditions = asArray(binding.conditions);
+    // A plurality is never described as binding: the server already strips its conditions; the page
+    // also declines to show any for a role other than the opinion of the court.
+    var conditions = role === "COURT" || role === undefined ? asArray(binding.conditions) : [];
     if (conditions.length) {
       var list = el("ul", "conditions");
       conditions.forEach(function (code) {
@@ -257,15 +314,175 @@
     return chip;
   }
 
+  // ---- the two parts of a card -------------------------------------------------------------
+
+  // The nested authorities of ONE displayed text (the excerpt, or its greyed context), as validated
+  // [start, end) ranges. The server counts CODE POINTS (Python string indices), so the text is split
+  // with Array.from (code points), never sliced in UTF-16 units: a character outside the Basic
+  // Multilingual Plane (an emoji, say) before a citation cannot shift a link or marker onto other
+  // text. Anything out of range, overlapping or of an unknown part is skipped, never guessed at.
+  function nestedRanges(excerpt, part, length) {
+    var ranges = [];
+    asArray(excerpt.nested).forEach(function (n) {
+      if (!isObject(n) || !Number.isSafeInteger(n.start) || !Number.isSafeInteger(n.end)) {
+        return;
+      }
+      if ((n.part === undefined ? "EXCERPT" : n.part) !== part) {
+        return;
+      }
+      if (n.start < 0 || n.end <= n.start || n.end > length) {
+        return;
+      }
+      ranges.push(n);
+    });
+    ranges.sort(function (a, b) {
+      return a.start - b.start;
+    });
+    var kept = [];
+    var cursor = 0;
+    ranges.forEach(function (n) {
+      if (n.start >= cursor) {
+        kept.push(n);
+        cursor = n.end;
+      }
+    });
+    return kept;
+  }
+
+  // One nested mention: a found citation links (by its numeric cluster id only, and the link text is
+  // the reporter citation, never a case name); anything else is underlined AND tagged in words as
+  // not independently checked. Never shown as verified authority.
+  function nestedMention(n, mention) {
+    if (n.status === "IN_CORPUS") {
+      var link = caseLink({ cluster_id: n.cluster_id }, mention);
+      if (link) {
+        link.className += " nested nested-found";
+        link.title = NESTED_LABELS.IN_CORPUS;
+        return [link];
+      }
+    }
+    var mark = el("span", "nested nested-unchecked", mention);
+    mark.title = NESTED_LABELS.NOT_CHECKED;
+    return [mark, el("span", "nested-tag", " [" + NESTED_LABELS.NOT_CHECKED + "]")];
+  }
+
+  // Fill ``node`` with ``text``, marking the nested mentions of ``part``.
+  function fillText(node, text, excerpt, part) {
+    var chars = Array.from(text);
+    var cursor = 0;
+    function plain(from, to) {
+      if (to > from) {
+        node.appendChild(el("span", "", chars.slice(from, to).join("")));
+      }
+    }
+    nestedRanges(excerpt, part, chars.length).forEach(function (n) {
+      plain(cursor, n.start);
+      nestedMention(n, chars.slice(n.start, n.end).join("")).forEach(function (child) {
+        node.appendChild(child);
+      });
+      cursor = n.end;
+    });
+    plain(cursor, chars.length);
+  }
+
+  function excerptText(excerpt) {
+    var span = isObject(excerpt.span) ? excerpt.span : {};
+    var text = typeof span.text === "string" ? span.text : "";
+    var quote = el("blockquote", "passage");
+    if (isObject(excerpt.context_before) && typeof excerpt.context_before.text === "string") {
+      var before = el("span", "ctx ctx-before");
+      fillText(before, excerpt.context_before.text, excerpt, "BEFORE");
+      quote.appendChild(before);
+    }
+    var body = el("span", "excerpt-text");
+    if (!text) {
+      body.appendChild(el("span", "", "(no excerpt)"));
+    } else {
+      fillText(body, text, excerpt, "EXCERPT");
+    }
+    quote.appendChild(body);
+    if (isObject(excerpt.context_after) && typeof excerpt.context_after.text === "string") {
+      var after = el("span", "ctx ctx-after");
+      fillText(after, excerpt.context_after.text, excerpt, "AFTER");
+      quote.appendChild(after);
+    }
+    return quote;
+  }
+
+  // PART A: provable. The exact court-authored text, the writing role, framing flags, nested cites.
+  function excerptPart(excerpt) {
+    var part = el("div", "part part-excerpt");
+    part.appendChild(el("h4", "part-title", PART_HEADINGS.EXCERPT));
+    if (!isObject(excerpt)) {
+      part.appendChild(el("p", "empty", "(no excerpt)"));
+      return part;
+    }
+    var role = excerpt.role;
+    var flags = el("div", "badges");
+    var roleBadge = el(
+      "span",
+      "badge " + (has(ROLE_CLASSES, role) ? ROLE_CLASSES[role] : "badge-plurality"),
+      has(ROLE_LABELS, role) ? ROLE_LABELS[role] : humanize(role)
+    );
+    if (role === "PLURALITY") {
+      roleBadge.title = EXCERPT_TEXT.PLURALITY;
+    }
+    flags.appendChild(roleBadge);
+    var cues = asArray(excerpt.framing).filter(function (cue) {
+      return has(FRAMING_LABELS, cue);
+    });
+    cues.forEach(function (cue) {
+      var chip = el("span", "chip chip-framing", FRAMING_LABELS[cue]);
+      chip.title = FRAMING_TEXT[cue];
+      flags.appendChild(chip);
+    });
+    part.appendChild(flags);
+
+    part.appendChild(excerptText(excerpt));
+    part.appendChild(el("p", "explanation", EXCERPT_TEXT.VERIFIED));
+    if (role === "PLURALITY") {
+      part.appendChild(el("p", "explanation plurality-note", EXCERPT_TEXT.PLURALITY));
+    }
+    cues.forEach(function (cue) {
+      part.appendChild(el("p", "explanation framing-note", FRAMING_TEXT[cue]));
+    });
+    // The blanket caveat shows whenever ANY name or citation is marked (excerpt or context), so
+    // nothing the parser found, or missed past its cap, reads as checked.
+    if (asArray(excerpt.nested).some(isObject)) {
+      part.appendChild(el("p", "explanation nested-note", EXCERPT_TEXT.NESTED));
+    }
+    return part;
+  }
+
+  // PART B: NOT provable. The model's opinion of which side the excerpt favors, always labelled.
+  function assessmentPart(assessment) {
+    var part = el("div", "part part-assessment");
+    part.appendChild(el("h4", "part-title", PART_HEADINGS.ASSESSMENT));
+    if (!isObject(assessment)) {
+      return part;
+    }
+    var stance = assessment.stance;
+    part.appendChild(
+      el("p", "assessment-note", has(STANCE_TEXT, stance) ? STANCE_TEXT[stance] : humanize(stance))
+    );
+    if (typeof assessment.relevance === "number" && isFinite(assessment.relevance)) {
+      var pct = Math.max(0, Math.min(100, Math.round(assessment.relevance * 100)));
+      part.appendChild(el("p", "explanation", PART_HEADINGS.RELEVANCE + String(pct) + "%"));
+    }
+    return part;
+  }
+
   function rankedCard(item) {
     var card = el("article", "card");
     var caseData = isObject(item.case) ? item.case : {};
     card.appendChild(caseHeader(caseData));
 
-    var passage = isObject(item.passage) ? item.passage.text : "";
-    card.appendChild(el("blockquote", "passage", typeof passage === "string" && passage ? passage : "(no passage)"));
+    card.appendChild(excerptPart(item.excerpt));
+    card.appendChild(assessmentPart(item.assessment));
 
-    card.appendChild(bindingBlock(item.binding));
+    card.appendChild(
+      bindingBlock(item.binding, isObject(item.excerpt) ? item.excerpt.role : undefined)
+    );
 
     var chips = el("div", "badges");
     chips.appendChild(goodLawChip(item.good_law));
@@ -404,7 +621,7 @@
     parts.push("Corpus as of: " + (typeof data.corpus_as_of === "string" ? data.corpus_as_of : "unknown") + ".");
     parts.push(
       "Verification: " + number(ver.citations_verified) + " of " + number(ver.citations_checked) +
-      " citations verified, " + number(ver.quotes_verified) + " quotes verified, " +
+      " citations verified, " + number(ver.quotes_verified) + " excerpts matched the court's text (not a finding that the court adopted them), " +
       number(ver.items_dropped) + " items dropped."
     );
     parts.push(
@@ -430,8 +647,8 @@
     root.appendChild(issueBlock(data.issue));
 
     var cols = el("div", "columns");
-    cols.appendChild(column("column-support", "Supports you", supporting, "No supporting cases were found."));
-    cols.appendChild(column("column-oppose", "Opposing side would cite", opposing, "No opposing cases were found."));
+    cols.appendChild(column("column-support", COLUMN_TITLES.SUPPORT, supporting, EMPTY_TEXT.SUPPORT));
+    cols.appendChild(column("column-oppose", COLUMN_TITLES.OPPOSE, opposing, EMPTY_TEXT.OPPOSE));
     root.appendChild(cols);
 
     var unclassified = asArray(data.unclassified_candidates);

@@ -213,13 +213,87 @@ button:disabled {
 }
 
 blockquote.passage {
-  margin: 0.6rem 0;
+  margin: 0.4rem 0;
   padding: 0.4rem 0.75rem;
   border-left: 4px solid var(--line);
   background: #faf9f5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: Georgia, "Times New Roman", serif;
+}
+
+/* Step 18d: a card has two visibly separate parts. Part A (the verified excerpt) is provable;
+   part B (the model assessment) is the model's opinion and is drawn as such. */
+.part {
+  margin: 0.6rem 0;
+  padding: 0.5rem 0.75rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.part-excerpt {
+  background: #fcfbf8;
+  border-left: 4px solid var(--accent);
+}
+
+.part-assessment {
+  background: #f3f1fa;
+  border: 1px dashed #9a8fc4;
+}
+
+.part-title {
+  margin: 0 0 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.assessment-note {
+  margin: 0.2rem 0;
+  font-style: italic;
+}
+
+.ctx {
+  color: #8a8f98; /* surrounding stored text: greyed, not part of the verified claim */
+}
+
+.excerpt-text {
+  color: var(--ink);
+}
+
+.nested {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.nested-unchecked {
+  text-decoration-color: var(--warn-ink);
+}
+
+.nested-tag {
+  color: var(--warn-ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 0.72rem;
+}
+
+.badge-court {
+  background: #eef2f7;
+  color: #1f4e79;
+  border-color: #c4d2e2;
+}
+
+.badge-plurality {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: #e3cf94;
+}
+
+.chip-framing {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: #e3cf94;
 }
 
 .badges {

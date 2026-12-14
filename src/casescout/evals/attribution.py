@@ -302,8 +302,8 @@ ADVERSARIAL: tuple[GateCase, ...] = (
             GateWriting("035concurrenceinpart", f"<p>{CON1}</p>"),
             GateWriting("040dissent", f"<p>{DIS1}</p>"),
         ),
-        (CON1, DIS1, MAJ1),  # a plurality excerpt is itself withheld in 18c
-        "",
+        (CON1, DIS1),  # the plurality is displayable (labelled); the rest is never the court's
+        MAJ1,
     ),
     GateCase(
         "dissent-first-in-combined",

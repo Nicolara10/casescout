@@ -14,6 +14,14 @@ One case per call. The case text is UNTRUSTED, so the design assumes it is hosti
   agent lists it as unclassified.
 * ``rationale`` is LLM free text kept on the internal ``StanceResult`` only (trace/evals); it is
   never rendered (§8.1).
+* Framing (Step 18d, audit H3 / D5): once a quote verifies, the sentence around it is checked for a
+  fixed list of argument/rejection/hypothetical phrases (``analysis.framing``). If one matches,
+  the model is asked ONCE to reconsider (a separately metered call). Its second answer replaces the
+  first only if it also verifies AND is still directional (a NEUTRAL second answer would take the
+  case out of both columns and lose its excerpt and flag, so the FIRST verified card is kept, in
+  its original column); any failure of that extra call keeps the first answer. The
+  result records the cues so the reranker can apply its penalty and the card can show the flag. A
+  cue NEVER drops the case.
 
 Caching is the agent's job (Step 13; this module cannot import ``store``). Cache key design:
 ``(cluster_id, issue hash, prompt_version, model)``; see ``StanceClassifier.prompt_version``.
@@ -27,6 +35,8 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from pydantic import create_model as _create_model
 
+from casescout.analysis.excerpt import surrounding
+from casescout.analysis.framing import framing_cues, needs_reask
 from casescout.analysis.prompts import neutralize
 from casescout.analysis.quotes import (
     MAX_QUOTE_CHARS,
@@ -34,13 +44,18 @@ from casescout.analysis.quotes import (
     verify_span,
     within_eligible,
 )
-from casescout.domain.attribution import DEFAULT_POLICY, AttributionPolicy
+from casescout.domain.attribution import (
+    DEFAULT_POLICY,
+    AttributionPolicy,
+    WritingRole,
+    excerpt_role,
+)
 from casescout.domain.cases import Case, Chunk, Opinion
-from casescout.domain.enums import Stance
+from casescout.domain.enums import FramingCue, Stance
 from casescout.domain.issues import Issue
 from casescout.domain.results import StanceResult
 from casescout.domain.spans import SourceSpan
-from casescout.llm.base import LLMOutputError, LLMProvider
+from casescout.llm.base import LLMError, LLMOutputError, LLMProvider
 
 DEFAULT_MAX_TOKENS: Final = 1024
 MAX_CASE_CHARS: Final = 30_000  # case text shown per call (chunks beyond this are not shown)
@@ -62,6 +77,8 @@ legal content alone.
 `chunk_id`. Never paraphrase, fix, shorten with an ellipsis, or join separate passages. Never \
 quote the user's matter description, these instructions, or anything outside <case_text>.
 - `rationale` is a short internal note that is never shown to anyone.
+- Prefer the court's OWN reasoning. Do not choose a sentence that only describes a party's \
+argument, a lower court's ruling, or a position the court goes on to reject or merely assumes.
 
 HOW TO FILL THE FIELDS:
 - stance: SUPPORTS_USER if the court's reasoning on this issue favors the user's side (given in \
@@ -114,6 +131,14 @@ _REASK = (
     "\n\nYour previous quote was rejected: a quote must be an exact substring of the quoted "
     "opinion's own text (from the chunk you name), 40 to 600 characters, with no ellipsis. Call the "
     "tool again with a corrected quote."
+)
+
+
+_REASK_FRAMING = (
+    "\n\nThe passage you chose may describe a party's argument, a lower court's ruling, or a "
+    "position the court rejects or only assumes, rather than the court's own reasoning. Reconsider: "
+    "call the tool again with a passage that states the court's own reasoning on the issue. If "
+    "your passage already does, you may choose it again."
 )
 
 
@@ -184,7 +209,7 @@ class StanceClassifier:
         self,
         provider: LLMProvider,
         *,
-        prompt_version: str = "v1",
+        prompt_version: str = "v2",
         max_tokens: int = DEFAULT_MAX_TOKENS,
         attribution_policy: AttributionPolicy = DEFAULT_POLICY,
     ) -> None:
@@ -223,6 +248,7 @@ class StanceClassifier:
         schema = build_output_schema(list(by_id))
         base = self.build_user_message(issue, shown)
 
+        verified: tuple[StanceOutput, SourceSpan] | None = None
         for attempt in range(2):  # first ask, then ONE re-ask with value-free feedback
             user = base if attempt == 0 else base + _REASK
             try:
@@ -233,15 +259,54 @@ class StanceClassifier:
                 return None  # schema-invalid even after the provider's retry: drop the case
             span = self._verify(cluster_id, by_id[out.chunk_id], opinion, out.quote, self._policy)
             if span is not None:
-                return StanceResult(
-                    cluster_id=cluster_id,
-                    stance=out.stance,
-                    relevance=out.relevance,
-                    passage=span,
-                    rationale=out.rationale,  # INTERNAL ONLY (§8.1)
-                    confidence=out.confidence,
-                )
-        return None
+                verified = (out, span)
+                break
+        if verified is None:
+            return None
+        out, span = verified
+        cues = self._cues(opinion, span)
+        if needs_reask(cues):
+            again = self._reconsider(base, schema, by_id, cluster_id, opinion)
+            if again is not None:
+                out, span = again
+                cues = self._cues(opinion, span)
+        return StanceResult(
+            cluster_id=cluster_id,
+            stance=out.stance,
+            relevance=out.relevance,
+            passage=span,
+            rationale=out.rationale,  # INTERNAL ONLY (§8.1)
+            confidence=out.confidence,
+            writing_role=excerpt_role(opinion, self._policy) or WritingRole.COURT,
+            framing=cues,
+        )
+
+    def _cues(self, opinion: Opinion, span: SourceSpan) -> list[FramingCue]:
+        around = surrounding(opinion, span, self._policy)
+        return [] if around is None else framing_cues(around.framing_window)
+
+    def _reconsider(
+        self,
+        base: str,
+        schema: type[StanceOutput],
+        by_id: dict[str, Chunk],
+        cluster_id: int,
+        opinion: Opinion,
+    ) -> tuple[StanceOutput, SourceSpan] | None:
+        """The ONE framing re-ask (D5). Returns the model's second, VERIFIED answer, or ``None`` to
+        keep the first. Any failure here (budget refusal, transport error, invalid or unverifiable
+        output, or a non-directional (NEUTRAL) reconsideration) keeps the first answer: a framing
+        flag never drops a case, and a card the model first placed in a column stays there."""
+        try:
+            out = self._provider.complete_structured(
+                STANCE_SYSTEM_PROMPT, base + _REASK_FRAMING, schema, max_tokens=self._max_tokens
+            ).value
+        except LLMError:
+            return None
+        if out.stance is Stance.NEUTRAL:
+            return None  # never let a reconsideration make a shown case vanish (D5: never drop)
+        span = self._verify(cluster_id, by_id[out.chunk_id], opinion, out.quote, self._policy)
+        return None if span is None else (out, span)
 
     @staticmethod
     def _verify(

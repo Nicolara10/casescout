@@ -84,13 +84,19 @@ function snapshot() {
   const results = doc.getElementById("results");
   const anchors = [];
   const h3 = [];
+  const marked = []; // every node that carries a class, with its own text and tooltip
+  const h2 = [];
   results.walk((n) => {
-    if (n.tag === "a") anchors.push({ href: n.href, rel: n.rel, target: n.target });
+    if (n.tag === "a") anchors.push({ href: n.href, rel: n.rel, target: n.target, cls: n.className, text: n.textContent });
     if (n.tag === "h3") h3.push(n.textContent);
+    if (n.tag === "h2") h2.push(n.textContent);
+    if (n.className) marked.push({ tag: n.tag, cls: n.className, text: n.textContent, title: n.title });
   });
   return {
     anchors,
     h3,
+    h2,
+    marked,
     resultsChildren: results.children.length,
     resultsText: results.textContent,
     resultsHidden: results.hidden,

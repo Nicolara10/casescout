@@ -25,14 +25,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol
 
+from casescout.analysis.excerpt import nested_keys, nested_texts
 from casescout.analysis.verify import (
     CitationResolution,
     Draft,
     VerificationEvidence,
 )
 from casescout.domain import (
+    DEFAULT_POLICY,
+    AttributionPolicy,
     Case,
     CitationKey,
     CitationStatus,
@@ -54,6 +58,8 @@ class EvidenceStore(Protocol):
 
     def cluster_by_citation(self, volume: str, reporter: str, page: str) -> int | None: ...
 
+    def citation_clusters(self, volume: str, reporter: str, page: str) -> list[int]: ...
+
 
 class CitationLookup(Protocol):
     """The slice of ``CourtListenerClient`` that ``gather`` calls (at most once per ``gather``)."""
@@ -62,7 +68,11 @@ class CitationLookup(Protocol):
 
 
 def gather(
-    draft: Draft, store: EvidenceStore, lookup: CitationLookup | None = None
+    draft: Draft,
+    store: EvidenceStore,
+    lookup: CitationLookup | None = None,
+    policy: AttributionPolicy = DEFAULT_POLICY,
+    nested: NestedResolution | None = None,
 ) -> VerificationEvidence:
     """Collect everything ``decide`` needs about ``draft``. Reads only; one lookup call at most."""
     keys = list(dict.fromkeys(c.citation for c in draft.unclassified if c.citation is not None))
@@ -74,12 +84,55 @@ def gather(
     spans = list(_spans(draft))
     cluster_ids.update(span.cluster_id for span in spans)
 
+    # Nested citations are resolved from the LOCAL store only. A caller that fetches cases between
+    # drafting and gathering passes the resolution taken BEFORE any fetch (``nested``), so a case
+    # fetched during this request can never turn a displayed citation into a link.
+    resolution = nested if nested is not None else resolve_nested(draft, store, policy)
     return VerificationEvidence(
         cases={cid: store.get_case(cid) for cid in sorted(cluster_ids)},
         opinions={oid: store.get_opinion(oid) for oid in sorted({s.opinion_id for s in spans})},
         citations=citations,
         lookup_ran=lookup_ran,
+        nested_clusters=resolution.clusters,
+        nested_ambiguous=resolution.ambiguous,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class NestedResolution:
+    """Local-store answers for the citations shown inside the draft's excerpts (and their context):
+    ``clusters`` maps a key to the ONE stored cluster holding it, ``ambiguous`` lists keys that
+    several stored clusters share. A key in neither is not in the corpus."""
+
+    clusters: dict[str, int] = field(default_factory=dict)
+    ambiguous: list[str] = field(default_factory=list)
+
+
+def resolve_nested(
+    draft: Draft, store: EvidenceStore, policy: AttributionPolicy = DEFAULT_POLICY
+) -> NestedResolution:
+    """Citations INSIDE the shown excerpts and their displayed context, resolved against the LOCAL
+    store only (Step 18d, audit H3): no Citation Lookup, no budget, no network. A citation not found
+    is simply "not checked" in the response; an ambiguous one is kept apart from a miss."""
+    clusters: dict[str, int] = {}
+    ambiguous: set[str] = set()
+    seen: set[str] = set()
+    for rc in (*draft.supporting, *draft.opposing):
+        opinion = store.get_opinion(rc.passage.opinion_id)
+        if opinion is None:
+            continue
+        for text in nested_texts(opinion, rc.passage, policy).values():
+            for key in nested_keys(text):
+                if key in seen:
+                    continue
+                seen.add(key)
+                volume, reporter, page = key.split("|", 2)
+                matches = store.citation_clusters(volume, reporter, page)
+                if len(matches) == 1:
+                    clusters[key] = matches[0]
+                elif len(matches) > 1:
+                    ambiguous.add(key)
+    return NestedResolution(clusters, sorted(ambiguous))
 
 
 def _spans(draft: Draft) -> Iterable[SourceSpan]:
@@ -156,6 +209,8 @@ __all__ = [
     "CitationLookup",
     "CitationResolution",
     "EvidenceStore",
+    "NestedResolution",
     "VerificationEvidence",
     "gather",
+    "resolve_nested",
 ]

@@ -78,7 +78,7 @@ def test_cache_key_includes_issue_model_and_prompt_version(tmp_path):
         graph=CitationGraph.from_store(world.store),
         good_law=GoodLawChecker(world.store, None),
         store=world.store,
-        stance_prompt_version="v2",
+        stance_prompt_version="v3",
     )
     agent2.run(REQUEST)
     assert len(stance_calls(world.provider)) == before + 10

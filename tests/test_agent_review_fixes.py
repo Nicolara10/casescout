@@ -420,7 +420,7 @@ def test_stale_cached_passage_is_a_miss_at_the_cache_layer(tmp_path):
         provider=world.provider,
         ledger=BudgetLedger(),
         model=world.agent._model,
-        prompt_version="v1",
+        prompt_version="v2",
         max_tokens=1024,
     )
     hit = stage._cache_get(cluster_id, issue_hash)

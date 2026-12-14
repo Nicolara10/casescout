@@ -377,30 +377,38 @@ def test_a_record_without_a_syllabus_is_unchanged():
     assert op.attribution_outcome is AttributionOutcome.TYPED_WHOLE
 
 
-# -- BLOCKER 3: a plurality is not displayed in 18c -------------------------------------------------
+# -- Step 18d: a plurality is displayable, but only LABELLED --------------------------------------
 
 
-def test_a_published_plurality_is_not_surfaced_as_authority(store):
+def test_a_published_plurality_is_attributed_like_a_court_writing_and_labelled(store):
+    from casescout.domain import AttributionPolicy, WritingRole, excerpt_role, writing_role
+
     result = attribute_record("025plurality", f"{MAJ} {MAJ2}")
-    assert result.spans == [] and result.outcome is AttributionOutcome.PLURALITY_WITHHELD
+    assert result.spans and result.basis is WritingBasis.TYPED_BY_SOURCE
+    assert result.outcome is AttributionOutcome.TYPED_WHOLE
     op = opinion_from(10, "025plurality", f"{MAJ} {MAJ2}")
-    assert eligible_spans(op) == [] and verify_span(1, chunk_of(op), op, MAJ) is None
-    forged = op.model_copy(
-        update={
-            "attributable_spans": [Span(char_start=0, char_end=len(op.text))],
-            "writing_basis": WritingBasis.TYPED_BY_SOURCE,
-        }
-    )
-    assert eligible_spans(forged) == []  # even a forged row cannot show a plurality
-    # ...and the role is still exposed, for 18d's labelled display
-    from casescout.domain import WritingRole, writing_role
-
     assert writing_role("025plurality") is WritingRole.PLURALITY
+    assert excerpt_role(op) is WritingRole.PLURALITY  # ...so the excerpt can never be unlabelled
+    assert eligible_spans(op) and verify_span(1, chunk_of(op), op, MAJ) is not None
+    # the knob: a deployment may withhold pluralities again (fail closed)
+    off = AttributionPolicy(allow_plurality=False)
+    assert eligible_spans(op, off) == [] and verify_span(1, chunk_of(op), op, MAJ, off) is None
+    # a stale version is withheld whatever the row says
+    stale = op.model_copy(update={"attribution_version": ATTRIBUTION_VERSION - 1})
+    assert eligible_spans(stale) == []
 
 
-def test_a_plurality_next_to_a_lead_shows_only_the_lead(store):
+def test_a_plurality_dissent_is_still_cut_off(store):
+    text = f"{MAJ}\n\nBELL, J., dissenting.\n\n{DIS}"
+    result = attribute_record("025plurality", text)
+    assert result.outcome is AttributionOutcome.TYPED_TRUNCATED
+    op = opinion_from(10, "025plurality", text)
+    assert verify_span(1, chunk_of(op), op, DIS) is None
+
+
+def test_a_plurality_next_to_a_lead_shows_both_each_with_its_own_role(store):
     out = attribute_writings([Writing(1, "025plurality", MAJ), Writing(2, "020lead", MAJ2)])
-    assert out[1].spans == [] and out[2].spans
+    assert out[1].spans and out[2].spans
 
 
 # -- 2/4. typed records, the single chokepoint ------------------------------------------------------
@@ -527,7 +535,9 @@ def test_architecture_every_consumer_of_attributable_text_imports_the_gate():
         "ingest/statutes.py",
         "agent/agent.py",
     ):
-        assert "eligible_spans" in (SRC / rel).read_text(encoding="utf-8"), rel
+        text = (SRC / rel).read_text(encoding="utf-8")
+        # ``court_spans`` is the gate narrowed to the COURT's own writing (no plurality)
+        assert "eligible_spans" in text or "court_spans" in text, rel
     assert "within_eligible" in (SRC / "analysis/verify.py").read_text(encoding="utf-8")
 
 
@@ -553,7 +563,11 @@ def poison_world(tmp_path):
     # poison; their chunks are flagged attributable=True in the store AND in the vector metadata.
     from casescout.store import chunk_metadata
 
-    for cid, oid, type_ in ((6, 60, "040dissent"), (7, 70, "010combined"), (8, 80, "025plurality")):
+    for cid, oid, type_ in (
+        (6, 60, "040dissent"),
+        (7, 70, "010combined"),
+        (8, 80, "035concurrenceinpart"),
+    ):
         text = normalize_opinion_text(f"{TERM}. {POISON} the officer is liable and we so hold.")
         case = make_case(
             cid,
@@ -735,7 +749,7 @@ def stage(store: MetadataStore) -> StanceStage:
         provider=FakeProvider(),
         ledger=BudgetLedger(BudgetLimits()),
         model="m",
-        prompt_version="v1",
+        prompt_version="v2",
         max_tokens=64,
     )
 

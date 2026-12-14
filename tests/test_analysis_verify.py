@@ -46,6 +46,7 @@ from casescout.domain import (
     get_vocab,
     is_template_text,
 )
+from casescout.domain import attribution as domain_attribution
 from casescout.domain import enums as domain_enums
 from casescout.domain.templates import STANCE_TEMPLATES
 from ingest_helpers import make_case, make_chunk, make_opinion
@@ -70,6 +71,7 @@ from verify_helpers import (
     key,
     opinion_with_spans,
     ranked,
+    rc_copy,
     summary,
     world,
 )
@@ -249,7 +251,7 @@ def test_forged_passage_with_fabricated_text_is_stripped_and_case_demoted():
     w = world()
     real = w.span("a", MAJ_A)
     forged_span = forged(1, 10, FABRICATED, start=real.start)  # right place, invented words
-    rc = ranked(w.case_a, real).model_copy(update={"passage": forged_span})
+    rc = rc_copy(ranked(w.case_a, real), passage=forged_span)
     verified, report = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
     assert [c.cluster_id for c in verified.unclassified_candidates] == [1]  # metadata only
@@ -278,7 +280,7 @@ def test_span_with_real_offsets_but_edited_text_is_rejected():
     w = world()
     real = w.span("a", MAJ_A)
     edited = forged(1, 10, MAJ_A.replace("not entitled", "entitled"), start=real.start)
-    rc = ranked(w.case_a, real).model_copy(update={"passage": edited})
+    rc = rc_copy(ranked(w.case_a, real), passage=edited)
     verified, _ = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
 
@@ -296,7 +298,7 @@ def test_swapped_label_is_rejected_by_step_10_ownership():
 def test_passage_from_case_b_on_case_a_card_is_stripped():
     w = world()
     b_passage = w.span("b", MAJ_B)
-    rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(update={"passage": b_passage})
+    rc = rc_copy(ranked(w.case_a, w.span("a", MAJ_A)), passage=b_passage)
     verified, report = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
     assert [c.cluster_id for c in verified.unclassified_candidates] == [1]
@@ -306,7 +308,7 @@ def test_passage_from_case_b_on_case_a_card_is_stripped():
 def test_span_claiming_case_a_but_pointing_into_opinion_of_b_is_rejected():
     w = world()
     sneaky = forged(1, 20, MAJ_B)  # cluster 1 label on opinion 20's text
-    rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(update={"passage": sneaky})
+    rc = rc_copy(ranked(w.case_a, w.span("a", MAJ_A)), passage=sneaky)
     verified, _ = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
 
@@ -321,7 +323,7 @@ def test_dissent_quote_is_not_attributable_and_a_forged_span_over_it_is_stripped
     start = TEXT_A.index(DISSENT_A)
     assert w.opinion_a.attributable_spans[0].char_end <= start  # the span ends before the dissent
     over_dissent = forged(1, 10, DISSENT_A, start=start)
-    rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(update={"passage": over_dissent})
+    rc = rc_copy(ranked(w.case_a, w.span("a", MAJ_A)), passage=over_dissent)
     verified, report = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
     assert DISSENT_A not in verified.model_dump_json()
@@ -350,8 +352,8 @@ def test_combined_opinion_without_both_boundaries_has_no_attributable_span(text,
     chunk = make_chunk(30, 3, 0, text, 0)
     assert verify_span(3, chunk, opinion, quote) is None  # Step 10
     start = text.index(quote)
-    rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(
-        update={"case": case, "passage": forged(3, 30, quote, start=start)}
+    rc = rc_copy(
+        ranked(w.case_a, w.span("a", MAJ_A)), case=case, passage=forged(3, 30, quote, start=start)
     )
     verified, report = run(draft(supporting=[rc]), w.store)
     assert verified.supporting == []
@@ -392,9 +394,13 @@ PROVENANCE = {
     "supporting.case.citations.volume": "StoreText",
     "supporting.case.citations.reporter": "StoreText",
     "supporting.case.citations.page": "StoreText",
-    "supporting.passage.text": "SourceSpan",
+    "supporting.excerpt.span.text": "SourceSpan",
+    "supporting.excerpt.context_before.text": "SourceSpan",
+    "supporting.excerpt.context_after.text": "SourceSpan",
+    "supporting.excerpt.label": "TemplateText",
+    "supporting.assessment.note": "TemplateText",
     "supporting.good_law.evidence.text": "SourceSpan",
-    "supporting.explanation": "TemplateText",
+    "supporting.authority_note": "TemplateText",
     "notices": "TemplateText",
     "unclassified_candidates.case_name": "StoreText",
     "unclassified_candidates.citations.volume": "StoreText",
@@ -446,7 +452,7 @@ def test_free_text_explanation_fails_validation():
         "",
     ]:
         with pytest.raises(ValidationError):
-            RankedCase.model_validate({**rc.model_dump(), "explanation": bad})
+            RankedCase.model_validate({**rc.model_dump(), "authority_note": bad})
 
 
 def test_free_text_notice_fails_response_validation():
@@ -473,10 +479,10 @@ def test_free_text_smuggled_past_validation_is_not_surfaced():
     w = world()
     span = w.span("a", MAJ_A)
     built = RankedCase.model_construct(
-        **{**ranked(w.case_a, span).__dict__, "explanation": f"LLM says: {SECRET}"}
+        **{**ranked(w.case_a, span).__dict__, "authority_note": f"LLM says: {SECRET}"}
     )
     assigned = ranked(w.case_a, span)
-    assigned.explanation = f"LLM says: {SECRET}"
+    assigned.authority_note = f"LLM says: {SECRET}"
     for rc in (built, assigned):
         verified, report = run(draft(supporting=[rc]), world().store)
         assert verified.supporting == []
@@ -510,12 +516,19 @@ def test_verified_draft_dump_is_built_only_from_provenance_typed_text():
     )
     d = draft(supporting=[rc], unclassified=[candidate(cluster_id=2)], statutes=[fed])
     verified, _ = run(d, w.store)
+    [shown] = verified.supporting
+    contexts = {c for c in (shown.excerpt.context_before, shown.excerpt.context_after) if c}
+    for c in contexts:  # context is STORED text, contiguous with the excerpt (not model text)
+        assert w.store.opinions[c.opinion_id].text[c.start : c.end] == c.text
     allowed = {
         summary().user_input_echo,
         w.case_a.case_name,
         w.case_b.case_name,
         MAJ_A,
-        rc.explanation,
+        *(c.text for c in contexts),
+        shown.excerpt.label,
+        shown.assessment.note,
+        shown.authority_note,
         fed.heading,
         fed.text,
     }
@@ -536,11 +549,13 @@ def _string_leaves(node) -> list[str]:
 
 _ENUM_VALUES = {
     m.value
-    for e in vars(domain_enums).values()
+    for module in (domain_enums, domain_attribution)
+    for e in vars(module).values()
     if isinstance(e, type) and issubclass(e, StrEnum)
     for m in e
 }
 _FIXED = {
+    "model-assessed",
     "heuristic-v1",
     "federal",
     "cited_ref",
@@ -721,9 +736,7 @@ def test_cited_statute_ref_with_wrong_or_unparseable_jurisdiction_is_dropped():
 def test_report_counts_for_a_mixed_draft():
     w = world()
     good = ranked(w.case_a, w.span("a", MAJ_A))
-    bad_quote = ranked(w.case_b, w.span("b", MAJ_B)).model_copy(
-        update={"passage": forged(2, 20, MAJ_A2)}
-    )
+    bad_quote = rc_copy(ranked(w.case_b, w.span("b", MAJ_B)), passage=forged(2, 20, MAJ_A2))
     ghost = good.model_copy(update={"case": make_case(404, name="Nowhere v. Nobody")})
     fake_cite = key("999", "F.3d", "1234")
     unsure = key("888", "F.3d", "4321")
@@ -893,8 +906,8 @@ def test_verified_status_without_a_cluster_is_not_confirmed(status):
 # -- M1: the explanation is regenerated from the checked/final state -------------------------
 
 
-def test_explanation_of_a_downgraded_good_law_signal_no_longer_claims_negative_treatment():
-    from casescout.domain.templates import GOOD_LAW_TEMPLATES, explain
+def test_note_of_a_downgraded_good_law_signal_no_longer_claims_negative_treatment():
+    from casescout.domain.templates import GOOD_LAW_TEMPLATES, authority_note
 
     w = world()
     flagged = GoodLawSignal(
@@ -905,29 +918,36 @@ def test_explanation_of_a_downgraded_good_law_signal_no_longer_claims_negative_t
     rc = base.model_copy(
         update={
             "good_law": flagged,
-            "explanation": explain(base.stance, base.binding, flagged.status),  # valid, but stale
+            "authority_note": authority_note(base.binding, flagged.status),  # valid, but stale
         }
     )
-    assert GOOD_LAW_TEMPLATES[GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT] in rc.explanation
+    assert GOOD_LAW_TEMPLATES[GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT] in rc.authority_note
     verified, _ = run(draft(supporting=[rc]), w.store)
     [out] = verified.supporting
     assert out.good_law.status is GoodLawStatus.UNKNOWN
-    assert GOOD_LAW_TEMPLATES[GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT] not in out.explanation
-    assert out.explanation == explain(out.stance, out.binding, GoodLawStatus.UNKNOWN)
+    assert GOOD_LAW_TEMPLATES[GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT] not in out.authority_note
+    assert out.authority_note == authority_note(out.binding, GoodLawStatus.UNKNOWN)
 
 
-def test_explanation_is_rebuilt_from_the_verified_stance_and_binding_not_copied():
-    from casescout.domain.templates import STANCE_TEMPLATES, explain
+def test_notes_are_rebuilt_from_the_verified_stance_and_binding_not_copied():
+    from casescout.domain.templates import STANCE_TEMPLATES, authority_note
 
     w = world()
     base = ranked(w.case_a, w.span("a", MAJ_A))
     wrong = base.model_copy(
-        update={"explanation": STANCE_TEMPLATES[Stance.SUPPORTS_OPPONENT]}  # a valid, wrong text
+        update={
+            "assessment": base.assessment.model_copy(
+                update={"note": STANCE_TEMPLATES[Stance.SUPPORTS_OPPONENT]}  # valid, wrong text
+            ),
+            "authority_note": STANCE_TEMPLATES[Stance.SUPPORTS_OPPONENT],
+        }
     )
     verified, _ = run(draft(supporting=[wrong]), w.store)
     [out] = verified.supporting
-    assert out.explanation == explain(out.stance, out.binding, out.good_law.status)
-    assert out.explanation != wrong.explanation
+    assert out.authority_note == authority_note(out.binding, out.good_law.status)
+    assert out.assessment.note == STANCE_TEMPLATES[Stance.SUPPORTS_USER]  # from the CHECKED stance
+    assert out.authority_note != wrong.authority_note
+    assert out.assessment.note != wrong.assessment.note
 
 
 # -- M3: good-law evidence must be attributable, bounded text ------------------------------------
@@ -1031,14 +1051,12 @@ def test_passage_path_keeps_its_40_to_600_and_no_ellipsis_bounds():
         "ellipsis": (w.store.cases[6], forged(6, 60, ellipsis_text)),
     }
     for name, (case, span) in cases.items():
-        rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(update={"case": case, "passage": span})
+        rc = rc_copy(ranked(w.case_a, w.span("a", MAJ_A)), case=case, passage=span)
         verified, report = run(draft(supporting=[rc]), w.store)
         assert verified.supporting == [], name
         assert report.records[0].reason is Reason.PASSAGE_UNVERIFIED, name
     ok = forged(5, 50, long_text[:600])  # the boundary itself is still accepted
-    rc = ranked(w.case_a, w.span("a", MAJ_A)).model_copy(
-        update={"case": w.store.cases[5], "passage": ok}
-    )
+    rc = rc_copy(ranked(w.case_a, w.span("a", MAJ_A)), case=w.store.cases[5], passage=ok)
     verified, _ = run(draft(supporting=[rc]), w.store)
     assert [r.passage for r in verified.supporting] == [ok]
 
@@ -1047,7 +1065,7 @@ def test_passage_path_keeps_its_40_to_600_and_no_ellipsis_bounds():
 
 
 def _with_stance(rc: RankedCase, stance: Stance) -> RankedCase:
-    return rc.model_copy(update={"stance": stance})
+    return rc_copy(rc, stance=stance)
 
 
 def test_a_case_in_the_wrong_list_is_moved_to_the_list_of_its_stance():

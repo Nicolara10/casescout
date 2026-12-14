@@ -13,7 +13,7 @@
   nothing to search with, or a remote co-occurrence could not be resolved to proximity.
 
 Local proximity (always runs). Citing clusters come from the store's cluster-level in-edges; only
-the court's own ATTRIBUTABLE spans are scanned (``domain.attribution.eligible_spans``, the single
+the court's own ATTRIBUTABLE spans are scanned (``domain.attribution.court_spans``, the single
 read gate: dissents, concurrences, unrecognized types, stale-version rows and untyped combined
 records contribute nothing). The mention AND the treatment phrase must BOTH lie inside ONE
 attributable span (never across a writing boundary), so a majority mention next to a dissent's
@@ -83,7 +83,7 @@ from casescout.domain import (
     Opinion,
     SourceSpan,
     WritingRole,
-    eligible_spans,
+    court_spans,
     get_courts,
     writing_role,
 )
@@ -297,7 +297,7 @@ def _proximity_spans(
     """Evidence spans in ``opinion``, confined to its eligible (attributable) spans, one span at a
     time, capped per opinion."""
     out: list[SourceSpan] = []
-    for span in eligible_spans(opinion, policy):
+    for span in court_spans(opinion, policy):
         out.extend(
             _span_proximity(
                 opinion, span.char_start, span.char_end, patterns, may_overrule=may_overrule
@@ -421,7 +421,7 @@ class GoodLawChecker:
     ) -> list[SourceSpan]:
         if not _writes_for_the_court(opinion):
             return []
-        if not eligible_spans(opinion, self._policy):
+        if not court_spans(opinion, self._policy):
             scan.complete = False  # court text we cannot certify was not scanned
             return []
         if not scan.take(len(opinion.text)):

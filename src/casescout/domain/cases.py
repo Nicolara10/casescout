@@ -113,15 +113,15 @@ class Opinion(DomainModel):
     @classmethod
     def _default_basis_from_type(cls, data: Any) -> Any:
         """An Opinion built with spans but no tier gets the tier its type implies: only a court
-        type (lead/unanimous) is source-typed. Anything else stays tier-less, so it is never shown.
-        """
+        type (lead/unanimous) or a plurality (shown only labelled, Step 18d) is source-typed.
+        Anything else stays tier-less, so it is never shown."""
         if (
             isinstance(data, dict)
             and "writing_basis" not in data  # the store always passes it (None included)
             and data.get("attributable_spans")
         ):
             role = writing_role(str(data.get("type", "")))
-            if role is WritingRole.COURT:
+            if role in (WritingRole.COURT, WritingRole.PLURALITY):
                 data = {**data, "writing_basis": WritingBasis.TYPED_BY_SOURCE}
         return data
 

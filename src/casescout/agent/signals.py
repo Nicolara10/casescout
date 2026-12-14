@@ -18,7 +18,7 @@ from casescout.domain import (
     GoodLawSignal,
     GoodLawStatus,
     SourceSpan,
-    eligible_spans,
+    court_spans,
 )
 from casescout.store import MetadataStore
 
@@ -47,7 +47,7 @@ def _clamp(span: SourceSpan, store: MetadataStore, policy: AttributionPolicy) ->
         or len(span.text) > MAX_EVIDENCE_CHARS
     ):
         return None
-    for attributable in eligible_spans(opinion, policy):
+    for attributable in court_spans(opinion, policy):
         if attributable.char_start <= span.start and span.end <= attributable.char_end:
             return span  # wholly inside one court span: both anchors survive
     return None  # crosses a boundary, or lies outside the court's writing: dropped, not clamped

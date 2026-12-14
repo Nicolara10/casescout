@@ -87,15 +87,21 @@ class FakeStore:
         self.calls.append(("get_opinion", opinion_id))
         return self.opinions.get(opinion_id)
 
+    def citation_clusters(self, volume: str, reporter: str, page: str) -> list[int]:
+        self.calls.append(("citation_clusters", (volume, reporter, page)))
+        return sorted(
+            {
+                c.cluster_id
+                for c in self.cases.values()
+                for cite in c.citations
+                if (cite.volume, cite.reporter, cite.page) == (volume, reporter, page)
+            }
+        )[:2]
+
     def cluster_by_citation(self, volume: str, reporter: str, page: str) -> int | None:
         self.calls.append(("cluster_by_citation", (volume, reporter, page)))
-        hits = {
-            c.cluster_id
-            for c in self.cases.values()
-            for cite in c.citations
-            if (cite.volume, cite.reporter, cite.page) == (volume, reporter, page)
-        }
-        return hits.pop() if len(hits) == 1 else None
+        hits = self.citation_clusters(volume, reporter, page)
+        return hits[0] if len(hits) == 1 else None
 
 
 class FakeLookup:
@@ -186,6 +192,22 @@ def ranked(case: Case, passage: SourceSpan, *, rationale: str = SECRET) -> Ranke
     )
     [rc] = rerank([RerankCandidate(case, stance, NO_SIGNAL, 0.5)], issue())
     return rc
+
+
+def rc_copy(rc: RankedCase, **update) -> RankedCase:
+    """``rc.model_copy(update=...)`` with the pre-18d shortcuts ``passage=`` (the excerpt's span)
+    and ``stance=`` (the model assessment's stance, with its fixed note) translated."""
+    from casescout.domain.templates import assessment_note
+
+    if "passage" in update:
+        span = update.pop("passage")
+        update["excerpt"] = rc.excerpt.model_copy(update={"span": span})
+    if "stance" in update:
+        stance = update.pop("stance")
+        update["assessment"] = rc.assessment.model_copy(
+            update={"stance": stance, "note": assessment_note(stance)}
+        )
+    return rc.model_copy(update=update)
 
 
 def summary() -> IssueSummary:

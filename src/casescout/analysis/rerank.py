@@ -17,8 +17,13 @@ not a statement of law or of how likely a case is to be good law (§12.1).
   rankable (the agent routes it to ``unclassified_candidates``). PRACTITIONER-REVIEW R3: the
   BASIS/CONDITION/STATUS template WORDING below is a plain-language rendering of the §12.2 codes
   and must be checked with them; it never says "good law".
-* ``RankedCase.explanation`` is built ONLY from the fixed template fragments below, selected by
-  enum values. No case name, passage, rationale or other free text can enter it.
+* ``RankedCase.authority_note`` and ``assessment.note`` are built ONLY from the fixed template
+  fragments in ``domain.templates``, selected by enum values. No case name, passage, rationale or
+  other free text can enter them.
+* ``framing`` (Step 18d, decision D5): an excerpt flagged by ``analysis.framing`` (it may be an
+  argument the court rejected or only assumed) is multiplied by ``FRAMING_CAUTION``: a ranking
+  penalty, NEVER a drop. The draft excerpt built here has no context or nested authorities; the
+  verifier rebuilds the real one from the stored opinion.
 """
 
 from __future__ import annotations
@@ -34,13 +39,15 @@ from casescout.domain import (
     GoodLawSignal,
     GoodLawStatus,
     Issue,
+    ModelAssessment,
     RankedCase,
     ScoreComponent,
     StanceResult,
+    VerifiedExcerpt,
+    WritingRole,
 )
-from casescout.domain.templates import (
-    explain,
-)
+from casescout.domain.results import plurality_binding
+from casescout.domain.templates import assessment_note, authority_note, excerpt_label
 
 CLASSIFIER_WEIGHT: Final = 0.7
 RRF_WEIGHT: Final = 0.3
@@ -50,6 +57,9 @@ CAUTION: Final[dict[GoodLawStatus, float]] = {
     GoodLawStatus.UNKNOWN: 0.85,
     GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT: 0.5,
 }
+# Step 18d (D5): a framing-flagged excerpt (it may describe an argument the court rejected or only
+# assumed) ranks lower but is NEVER dropped. One factor however many cue classes matched.
+FRAMING_CAUTION: Final = 0.8
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,23 +111,41 @@ def _rank_one(candidate: RerankCandidate, issue: Issue) -> RankedCase:
     passage = stance.passage
     assert passage is not None  # guaranteed by RerankCandidate
     binding = assess(case, issue)
+    if stance.writing_role is WritingRole.PLURALITY:
+        binding = plurality_binding(binding)  # a plurality is never ranked or shown as binding
     relevance = CLASSIFIER_WEIGHT * stance.relevance + RRF_WEIGHT * candidate.rrf
     authority = authority_weight(case, issue, binding)
     caution = CAUTION[good_law.status]
+    framing = FRAMING_CAUTION if stance.framing else 1.0
     cite_boost = 1.0 + CITE_BOOST_COEFFICIENT * math.log1p(case.cite_count)
+    excerpt = VerifiedExcerpt(
+        span=passage,
+        role=stance.writing_role,
+        framing=list(stance.framing),
+        label=excerpt_label(
+            plurality=stance.writing_role is WritingRole.PLURALITY,
+            framing=stance.framing,
+            has_nested=False,
+        ),
+    )
     return RankedCase(
         case=case,
-        stance=stance.stance,
-        passage=passage,
+        excerpt=excerpt,
+        assessment=ModelAssessment(
+            stance=stance.stance,
+            relevance=stance.relevance,
+            note=assessment_note(stance.stance),
+        ),
         binding=binding,
         good_law=good_law,
-        score=relevance * authority * caution * cite_boost,
+        score=relevance * authority * caution * framing * cite_boost,
         score_breakdown={
             ScoreComponent.RELEVANCE: relevance,
             ScoreComponent.AUTHORITY: authority,
             ScoreComponent.CAUTION: caution,
+            ScoreComponent.FRAMING: framing,
             ScoreComponent.CITE_BOOST: cite_boost,
             ScoreComponent.RRF: candidate.rrf,
         },
-        explanation=explain(stance.stance, binding, good_law.status),
+        authority_note=authority_note(binding, good_law.status),
     )

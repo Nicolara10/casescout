@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from casescout.agent.budget import BudgetLedger, LLMReservation
 from casescout.agent.metering import LLMBudgetExceeded, MeteredProvider
 from casescout.agent.state import Candidate, ResearchState
+from casescout.analysis.excerpt import framing_for
 from casescout.analysis.quotes import reverify_span
 from casescout.analysis.stance import MAX_CASE_CHARS, STANCE_SYSTEM_PROMPT, StanceClassifier
 from casescout.domain import (
@@ -46,7 +47,9 @@ from casescout.domain import (
     NoticeCode,
     Opinion,
     StanceResult,
+    WritingRole,
     eligible_spans,
+    excerpt_role,
 )
 from casescout.llm.base import LLMError, LLMProvider
 from casescout.store import MetadataStore
@@ -164,9 +167,16 @@ class StanceStage:
         # Re-verify ON READ against the current stored opinion and attribution policy: exact text,
         # 40-600 characters, inside an eligible span of the CURRENT version and tier.
         opinion = self._store.get_opinion(span.opinion_id)
-        if not reverify_span(span, cluster_id, opinion, self._policy):
+        if opinion is None or not reverify_span(span, cluster_id, opinion, self._policy):
             return None  # the text, spans, tier or version changed since: treat as a miss
-        return result
+        # The writing role and framing cues are DERIVED from the stored opinion, never read back
+        # from the cache row (a forged row cannot relabel a plurality or hide a framing flag).
+        return result.model_copy(
+            update={
+                "writing_role": excerpt_role(opinion, self._policy) or WritingRole.COURT,
+                "framing": framing_for(opinion, span, self._policy),
+            }
+        )
 
     def _cache_put(self, result: StanceResult, issue_hash: str) -> None:
         blank = result.model_copy(update={"rationale": ""})  # LLM free text is not persisted

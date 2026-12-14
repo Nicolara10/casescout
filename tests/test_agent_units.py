@@ -29,6 +29,7 @@ from casescout.domain import (
     GoodLawStatus,
     Issue,
     LawType,
+    ModelAssessment,
     NoticeCode,
     RankedCase,
     SourceSpan,
@@ -37,8 +38,9 @@ from casescout.domain import (
     UsageSummary,
     UserSide,
     VerificationSummary,
+    VerifiedExcerpt,
 )
-from casescout.domain.templates import explain
+from casescout.domain.templates import assessment_note, authority_note, excerpt_label
 from casescout.llm import FakeProvider, LLMError
 from casescout.sources.errors import SourceError
 from casescout.store import MetadataStore
@@ -123,14 +125,17 @@ def rc(cluster_id: int, stance=Stance.SUPPORTS_USER, status=BindingStatus.BINDIN
     signal = GoodLawSignal(status=GoodLawStatus.UNKNOWN)
     return RankedCase(
         case=make_case(cluster_id),
-        stance=stance,
-        passage=SourceSpan(
-            cluster_id=cluster_id, opinion_id=cluster_id * 10, start=0, end=4, text="abcd"
+        excerpt=VerifiedExcerpt(
+            span=SourceSpan(
+                cluster_id=cluster_id, opinion_id=cluster_id * 10, start=0, end=4, text="abcd"
+            ),
+            label=excerpt_label(plurality=False, framing=[], has_nested=False),
         ),
+        assessment=ModelAssessment(stance=stance, relevance=0.9, note=assessment_note(stance)),
         binding=binding,
         good_law=signal,
         score=score,
-        explanation=explain(stance, binding, signal.status),
+        authority_note=authority_note(binding, signal.status),
     )
 
 

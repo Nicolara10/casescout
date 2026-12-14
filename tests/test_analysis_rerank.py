@@ -9,7 +9,7 @@ import pytest
 
 from casescout.analysis import rerank as rr
 from casescout.analysis.binding import assess
-from casescout.analysis.rerank import RerankCandidate, explain, normalize_rrf, rerank
+from casescout.analysis.rerank import RerankCandidate, normalize_rrf, rerank
 from casescout.domain import (
     CourtLevel,
     CourtSystem,
@@ -229,6 +229,10 @@ def test_stance_does_not_change_the_score():
 
 _ALL_FRAGMENTS = {
     *tpl.STANCE_TEMPLATES.values(),
+    tpl.EXCERPT_TEMPLATE,
+    tpl.PLURALITY_TEMPLATE,
+    *tpl.FRAMING_TEMPLATES.values(),
+    tpl.NESTED_TEMPLATE,
     *tpl.STATUS_TEMPLATES.values(),
     *tpl.BASIS_TEMPLATES.values(),
     *tpl.CONDITION_TEMPLATES.values(),
@@ -252,8 +256,9 @@ def _fragments(explanation: str) -> list[str]:
 @pytest.mark.parametrize("signal", [NO_SIGNAL, UNKNOWN, FLAGGED])
 def test_explanation_is_template_only(court, signal):
     [r] = rerank([cand(1, court, good_law=signal, fl_district=1)], ISSUE)
-    _fragments(r.explanation)
-    assert SECRET not in r.explanation and "Example" not in r.explanation
+    for text in (r.authority_note, r.assessment.note, r.excerpt.label):
+        _fragments(text)
+        assert SECRET not in text and "Example" not in text
 
 
 def test_explanation_covers_every_enum_member():
@@ -264,25 +269,29 @@ def test_explanation_covers_every_enum_member():
     assert set(tpl.STATUS_TEMPLATES) == set(BindingStatus)
     assert set(tpl.BASIS_TEMPLATES) == set(BasisCode)
     assert set(tpl.CONDITION_TEMPLATES) == set(ConditionCode)
-    assert len(_ALL_FRAGMENTS) == sum(
-        len(t)
-        for t in (
-            tpl.STANCE_TEMPLATES,
-            tpl.STATUS_TEMPLATES,
-            tpl.BASIS_TEMPLATES,
-            tpl.CONDITION_TEMPLATES,
-            tpl.GOOD_LAW_TEMPLATES,
+    assert (
+        len(_ALL_FRAGMENTS)
+        == sum(
+            len(t)
+            for t in (
+                tpl.STANCE_TEMPLATES,
+                tpl.FRAMING_TEMPLATES,
+                tpl.STATUS_TEMPLATES,
+                tpl.BASIS_TEMPLATES,
+                tpl.CONDITION_TEMPLATES,
+                tpl.GOOD_LAW_TEMPLATES,
+            )
         )
-    )  # no two templates are identical
+        + 3
+    )  # excerpt, plurality, nested; no two templates are identical
 
 
 def test_explanation_renders_conditions_of_the_assessment():
     pardo = cand(1, "fladistctapp", fl_district=1)
     [r] = rerank([pardo], ISSUE)
-    assert tpl.CONDITION_TEMPLATES[r.binding.conditions[0]] in r.explanation
-    assert explain(Stance.NEUTRAL, r.binding, GoodLawStatus.UNKNOWN) == " ".join(
+    assert tpl.CONDITION_TEMPLATES[r.binding.conditions[0]] in r.authority_note
+    assert tpl.authority_note(r.binding, GoodLawStatus.UNKNOWN) == " ".join(
         [
-            tpl.STANCE_TEMPLATES[Stance.NEUTRAL],
             tpl.STATUS_TEMPLATES[r.binding.status],
             tpl.BASIS_TEMPLATES[r.binding.basis],
             *(tpl.CONDITION_TEMPLATES[c] for c in r.binding.conditions),

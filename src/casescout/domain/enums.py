@@ -99,6 +99,7 @@ class ScoreComponent(StrEnum):
     RELEVANCE = "relevance"
     AUTHORITY = "authority"
     CAUTION = "caution"
+    FRAMING = "framing"  # Step 18d: ranking penalty for a framing-flagged excerpt (1.0 = none)
     CITE_BOOST = "cite_boost"
     RRF = "rrf"
 
@@ -121,6 +122,8 @@ class BasisCode(StrEnum):
     INSUFFICIENT_INPUT = "INSUFFICIENT_INPUT"  # forum, district, or law type unknown
     # The user did not select their court (Step 18b, audit H5): no forum-dependent status is stated.
     FORUM_NOT_CONFIRMED = "FORUM_NOT_CONFIRMED"
+    # The excerpt is from a plurality opinion, which is not a majority holding (Step 18d, audit H3).
+    PLURALITY_OPINION = "PLURALITY_OPINION"
 
 
 class ConditionCode(StrEnum):
@@ -158,5 +161,43 @@ class NoticeCode(StrEnum):
     # The user did not select their court, so binding effect was not assessed (Step 18b, audit H5).
     FORUM_UNCONFIRMED = "FORUM_UNCONFIRMED"
     # Some matching cases have no passage because their opinion text could not be attributed to the
-    # court (an untyped combined record, a plurality, a syllabus-only record). NOT "no precedent".
+    # court (an untyped combined record, a syllabus-only record, or a plurality the deployment
+    # withholds). NOT "no precedent".
     PASSAGES_WITHHELD = "PASSAGES_WITHHELD"
+
+
+class FramingCue(StrEnum):
+    """Why an excerpt may NOT be the court's own adopted reasoning (Step 18d, audit H3 / D5).
+
+    Deterministic cue classes found by ``analysis.framing`` in the sentence around the excerpt.
+    A cue is a FLAG, a ranking caution and a one-time model re-ask; it never drops a case."""
+
+    PARTY_ARGUMENT = "PARTY_ARGUMENT"  # "argues that", "contends that", "the State argues"
+    REJECTION = "REJECTION"  # "we reject", "without merit", "unpersuasive"
+    HYPOTHETICAL = "HYPOTHETICAL"  # "assuming arguendo", "even if", "would hold"
+    SEPARATE_WRITING_REFERENCE = "SEPARATE_WRITING_REFERENCE"  # "the dissent", "the concurrence"
+    LOWER_COURT = "LOWER_COURT"  # "the trial court found"
+
+
+class NestedKind(StrEnum):
+    """What a nested authority inside an excerpt looks like (a citation or only a case name)."""
+
+    CITATION = "CITATION"
+    CASE_NAME = "CASE_NAME"
+
+
+class NestedStatus(StrEnum):
+    """Whether a nested authority was found in the LOCAL corpus. Never "verified authority": it is
+    the court's own citation, shown with this status and nothing more (Step 18d, audit H3)."""
+
+    IN_CORPUS = "IN_CORPUS"  # exactly one stored cluster matches the citation
+    NOT_CHECKED = "NOT_CHECKED"  # not independently checked
+
+
+class NestedPart(StrEnum):
+    """Which displayed text a nested authority's offsets index (code points into that part's text):
+    the greyed context before, the verified excerpt itself, or the context after."""
+
+    BEFORE = "BEFORE"
+    EXCERPT = "EXCERPT"
+    AFTER = "AFTER"

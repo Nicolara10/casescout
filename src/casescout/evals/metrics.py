@@ -332,7 +332,14 @@ def response_leaks(run: AgentRun, secrets: Sequence[str], user_text: Sequence[st
     prose.get("issue", {}).pop("user_input_echo", None)
     for ranked in (*run.response.supporting, *run.response.opposing):
         prose.setdefault("cases", []).append(
-            ranked.model_dump(mode="json", exclude={"passage", "good_law"})
+            ranked.model_dump(
+                mode="json",
+                exclude={
+                    "good_law": True,
+                    # stored opinion text (the excerpt and its context) is checked separately
+                    "excerpt": {"span", "context_before", "context_after"},
+                },
+            )
         )
     for text in _strings(prose):
         norm = _norm(text)

@@ -36,14 +36,34 @@ def case(cluster_id, name="Smith v. Jones"):
     }
 
 
-def ranked(cluster_id):
+def excerpt(text=EVIL + " passage", **extra):
+    return {
+        "span": {"text": text, "start": 0, "end": len(text)},
+        "role": "COURT",
+        "writing_basis": "TYPED_BY_SOURCE",
+        "context_before": {"text": EVIL + " before "},
+        "context_after": {"text": EVIL + " after"},
+        "framing": [],
+        "nested": [],
+        "label": EVIL,
+        **extra,
+    }
+
+
+def ranked(cluster_id, stance="SUPPORTS_USER", **extra):
     return {
         "case": case(cluster_id),
-        "stance": "SUPPORTS_USER",
-        "passage": {"text": EVIL + " passage", "start": 0, "end": 1},
+        "excerpt": extra.pop("excerpt", excerpt()),
+        "assessment": {
+            "stance": stance,
+            "relevance": 0.5,
+            "note": EVIL,  # server prose is never rendered: the page uses its own fixed wording
+            "method": "model-assessed",
+        },
         "binding": {"status": "BINDING", "basis": "SAME_SYSTEM_SUPREME_COURT", "conditions": []},
         "good_law": {"status": "UNKNOWN", "caution": EVIL},
-        "explanation": EVIL,
+        "authority_note": EVIL,
+        **extra,
     }
 
 
@@ -373,3 +393,171 @@ def test_the_page_says_whether_the_forum_was_selected(tmp_path, provenance, labe
     text = out["states"][-1]["done"]["resultsText"]
     assert label in text
     assert ("(not confirmed)" in text) == (provenance != "USER_SELECTED")
+
+
+# -- Step 18d: two separate parts, a labelled assessment, flags and nested citations -----------------
+
+
+def one_card(tmp_path, item, side="supporting"):
+    body = {**_issue_response("USER_SELECTED"), side: [item]}
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": body}])
+    return out, out["states"][-1]["done"]
+
+
+def parts(done):
+    return [m for m in done["marked"] if m["cls"].startswith("part ")]
+
+
+def test_a_card_has_two_separate_parts_and_the_assessment_is_labelled(tmp_path):
+    out, done = one_card(tmp_path, ranked(5, excerpt=excerpt("The court held X on this record.")))
+    excerpt_part, assessment_part = parts(done)
+    assert "part-excerpt" in excerpt_part["cls"] and "part-assessment" in assessment_part["cls"]
+    # the excerpt part holds the court's text and the proof statement, never the stance
+    assert "The court held X on this record." in excerpt_part["text"]
+    assert "word for word" in excerpt_part["text"]
+    assert "Model assessment" not in excerpt_part["text"]
+    # the assessment part is labelled model-assessed and does not repeat the excerpt text
+    assert "Model assessment (not verified)" in assessment_part["text"]
+    assert "appears to favor your position" in assessment_part["text"]
+    assert "The court held X" not in assessment_part["text"]
+    assert out["sinks"] == []
+
+
+def test_the_columns_are_titled_model_assessed(tmp_path):
+    _out, done = one_card(tmp_path, ranked(5))
+    assert done["h2"][1:3] == [
+        "May help you (model-assessed)",
+        "Opposing side may cite (model-assessed)",
+    ]
+    assert "Supports you" not in done["resultsText"]
+
+
+def test_server_prose_for_the_assessment_is_never_rendered(tmp_path):
+    _out, done = one_card(tmp_path, ranked(5, stance="SUPPORTS_OPPONENT"), side="opposing")
+    assert "appears to favor the opposing position" in done["resultsText"]
+    assert "supports" not in done["resultsText"].lower().replace("supports_", "")
+
+
+def test_a_framing_flag_is_shown_as_a_flag_and_a_note(tmp_path):
+    item = ranked(5, excerpt=excerpt("an officer is immune", framing=["REJECTION", "NOT_A_CUE"]))
+    _out, done = one_card(tmp_path, item)
+    chips = [m for m in done["marked"] if "chip-framing" in m["cls"]]
+    assert [c["text"] for c in chips] == [
+        "Near language the court may reject"
+    ]  # unknown cue dropped
+    assert "may be rejecting a position" in done["resultsText"]
+    assert "may be rejecting a position" in chips[0]["title"]
+
+
+def test_a_plurality_is_always_labelled_a_plurality(tmp_path):
+    item = ranked(5, excerpt=excerpt("A plurality of the court wrote this.", role="PLURALITY"))
+    _out, done = one_card(tmp_path, item)
+    badges = [m for m in done["marked"] if "badge-plurality" in m["cls"]]
+    assert [b["text"] for b in badges] == ["Plurality opinion"]
+    assert "not a majority opinion of the court" in done["resultsText"]
+    court = one_card(tmp_path, ranked(5))[1]
+    assert [m["text"] for m in court["marked"] if "badge-court" in m["cls"]] == [
+        "Opinion of the court"
+    ]
+    assert "plurality" not in court["resultsText"].lower()
+
+
+def test_an_unknown_role_is_not_shown_as_the_opinion_of_the_court(tmp_path):
+    item = ranked(5, excerpt=excerpt("x" * 50, role="DISSENT"))
+    _out, done = one_card(tmp_path, item)
+    assert "Opinion of the court" not in done["resultsText"]
+
+
+TEXT = "In Smith v. Jones, 100 F.3d 200, the court so held, and Doe v. Roe agrees."
+
+
+def nested(start, end, status="NOT_CHECKED", cluster_id=None, kind="CITATION"):
+    return {"start": start, "end": end, "kind": kind, "status": status, "cluster_id": cluster_id}
+
+
+def test_an_unchecked_nested_citation_is_visibly_marked_not_checked_and_never_linked(tmp_path):
+    a = TEXT.index("Smith")
+    b = TEXT.index("100 F.3d 200") + len("100 F.3d 200")
+    item = ranked(5, excerpt=excerpt(TEXT, nested=[nested(a, b)]))
+    out, done = one_card(tmp_path, item)
+    [mark] = [m for m in done["marked"] if "nested-unchecked" in m["cls"]]
+    assert mark["text"] == "Smith v. Jones, 100 F.3d 200"  # (an arbitrary range: the page obeys it)
+    assert mark["title"] == "not independently checked"
+    [tag] = [m for m in done["marked"] if "nested-tag" in m["cls"]]
+    assert "not independently checked" in tag["text"]
+    assert "were not independently checked" in done["resultsText"]  # the blanket caveat
+    # no link for it (the only anchor is the case's own CourtListener link)
+    assert [a["href"] for a in done["anchors"]] == ["https://www.courtlistener.com/opinion/5/"]
+    # the excerpt text still reads in order
+    assert TEXT in next(m for m in done["marked"] if "excerpt-text" in m["cls"])["text"].replace(
+        " [not independently checked]", ""
+    )
+
+
+def test_a_found_nested_citation_links_by_its_numeric_id_only(tmp_path):
+    a = TEXT.index("Smith")
+    b = a + len("Smith v. Jones, 100 F.3d 200")
+    item = ranked(5, excerpt=excerpt(TEXT, nested=[nested(a, b, "IN_CORPUS", 9)]))
+    _out, done = one_card(tmp_path, item)
+    found = [x for x in done["anchors"] if "nested-found" in x["cls"]]
+    assert [(x["href"], x["text"]) for x in found] == [
+        ("https://www.courtlistener.com/opinion/9/", "Smith v. Jones, 100 F.3d 200")
+    ]
+    assert found[0]["target"] == "_blank" and found[0]["rel"] == "noopener noreferrer"
+
+
+@pytest.mark.parametrize("bad_id", [None, "9", -1, 0, 1.5, "1/../evil", True, [9], {}, 1e30])
+def test_a_found_nested_citation_with_a_bad_id_is_not_linked_and_is_marked(tmp_path, bad_id):
+    a = TEXT.index("Smith")
+    item = ranked(5, excerpt=excerpt(TEXT, nested=[nested(a, a + 10, "IN_CORPUS", bad_id)]))
+    _out, done = one_card(tmp_path, item)
+    assert [x["href"] for x in done["anchors"]] == ["https://www.courtlistener.com/opinion/5/"]
+    assert any("nested-unchecked" in m["cls"] for m in done["marked"])
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        nested(5, 5),
+        nested(-1, 3),
+        nested(0, 9999),
+        nested(3, 1),
+        {"start": "1", "end": "4", "status": "NOT_CHECKED"},
+        {"start": 1.5, "end": 4, "status": "NOT_CHECKED"},
+        None,
+        "a string",
+    ],
+)
+def test_malformed_nested_ranges_are_skipped_not_guessed_at(tmp_path, bad):
+    item = ranked(5, excerpt=excerpt(TEXT, nested=[bad]))
+    out, done = one_card(tmp_path, item)
+    assert not [m for m in done["marked"] if "nested-unchecked" in m["cls"]]
+    assert TEXT in next(m for m in done["marked"] if "excerpt-text" in m["cls"])["text"]
+    assert out["sinks"] == []
+
+
+def test_overlapping_nested_ranges_never_duplicate_text(tmp_path):
+    item = ranked(5, excerpt=excerpt(TEXT, nested=[nested(3, 20), nested(10, 30)]))
+    _out, done = one_card(tmp_path, item)
+    body = next(m for m in done["marked"] if "excerpt-text" in m["cls"])["text"]
+    assert body.replace(" [not independently checked]", "") == TEXT
+
+
+def test_the_mutation_that_links_by_server_url_is_still_caught_for_nested(tmp_path):
+    js = mutate(
+        tmp_path,
+        "var link = caseLink({ cluster_id: n.cluster_id }, mention);",
+        "var link = externalLink(String(n.url), mention);",
+    )
+    a = TEXT.index("Smith")
+    item = ranked(
+        5,
+        excerpt=excerpt(
+            TEXT, nested=[{**nested(a, a + 10, "IN_CORPUS", 9), "url": "javascript:x"}]
+        ),
+    )
+    body = {**_issue_response("USER_SELECTED"), "supporting": [item]}
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": body}], js)
+    hrefs = [x["href"] for x in out["states"][0]["done"]["anchors"]]
+    clean = ["https://www.courtlistener.com/opinion/5/", "https://www.courtlistener.com/opinion/9/"]
+    assert sorted(h for h in hrefs if h) != clean  # the mutant's link is not the safe numeric one

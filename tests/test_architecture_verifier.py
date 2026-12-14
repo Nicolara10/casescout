@@ -62,6 +62,7 @@ def test_evidence_imports_store_sources_domain_only():
         "casescout.sources",
         "casescout.domain",
         "casescout.analysis.verify",  # the draft/evidence types only
+        "casescout.analysis.excerpt",  # pure: nested-citation keys for the local lookup
     )
     assert _problems(_read("evidence"), casescout=allowed) == []
     mods = _imported_modules(_read("evidence"), PACKAGE)
@@ -70,7 +71,12 @@ def test_evidence_imports_store_sources_domain_only():
 
 
 def test_verify_is_pure_domain_and_quotes_only():
-    allowed = ("casescout.domain", "casescout.analysis.quotes", "casescout.analysis.verify")
+    allowed = (
+        "casescout.domain",
+        "casescout.analysis.quotes",
+        "casescout.analysis.verify",
+        "casescout.analysis.excerpt",  # pure: context, framing and nested authorities
+    )
     assert _problems(_read("verify"), casescout=allowed) == []
     mods = _imported_modules(_read("verify"), PACKAGE)
     for forbidden in (

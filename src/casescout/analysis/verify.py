@@ -59,6 +59,7 @@ from enum import StrEnum
 from typing import Final
 from urllib.parse import urlsplit
 
+from casescout.analysis.excerpt import build_excerpt
 from casescout.analysis.quotes import MAX_QUOTE_CHARS, reverify_span, within_eligible
 from casescout.domain import (
     CURRENT_STATUTE_PARSER,
@@ -77,6 +78,7 @@ from casescout.domain import (
     GoodLawSignal,
     GoodLawStatus,
     IssueSummary,
+    ModelAssessment,
     NoticeCode,
     Opinion,
     RankedCase,
@@ -85,10 +87,13 @@ from casescout.domain import (
     Statute,
     TemplateText,
     VerificationSummary,
+    WritingRole,
+    excerpt_role,
     revalidate_statute,
 )
 from casescout.domain.base import DomainModel, PositiveId
-from casescout.domain.templates import explain
+from casescout.domain.results import plurality_binding
+from casescout.domain.templates import assessment_note, authority_note
 
 # -- the draft the agent hands in ---------------------------------------------------------------
 
@@ -156,6 +161,13 @@ class VerificationEvidence(DomainModel):
     # Which attribution tiers may count as the court's writing (Step 18c). Set by the agent from
     # its composition-root policy, never from the draft. Fails closed.
     attribution_policy: AttributionPolicy = DEFAULT_POLICY
+    # Nested citations found INSIDE the shown excerpts (``volume|reporter|page`` -> the ONE stored
+    # cluster that has it), from the LOCAL store only (Step 18d, audit H3). A key absent here is
+    # "not checked". Never a Citation Lookup, and never counted as verified authority.
+    nested_clusters: dict[str, int] = {}
+    # Keys that SEVERAL stored clusters share: ambiguous, which is not the same as "not found" (an
+    # ambiguous answer is never overridden by another key of the same mention resolving).
+    nested_ambiguous: list[str] = []
 
 
 # -- what comes out -----------------------------------------------------------------------------
@@ -203,6 +215,7 @@ class Reason(StrEnum):
     STATUTE_UNPARSEABLE = "STATUTE_UNPARSEABLE"
     STANCE_LIST_MISMATCH = "STANCE_LIST_MISMATCH"  # stance disagrees with the list holding it
     FORUM_NOT_CONFIRMED = "FORUM_NOT_CONFIRMED"  # a binding status with no user-selected forum
+    PLURALITY_BINDING = "PLURALITY_BINDING"  # a plurality excerpt was shown as binding
     DUPLICATE = "DUPLICATE"
 
 
@@ -350,7 +363,25 @@ class _Run:
             self.demote(stored, Reason.STANCE_LIST_MISMATCH, event=False)
             return None
 
-        if not self.attributable(checked.passage, cluster_id):
+        opinion = (
+            self.stored_text(checked.passage)
+            if self.attributable(checked.passage, cluster_id)
+            else None
+        )
+        # The excerpt is REBUILT from the stored opinion (role, basis, context, framing, nested
+        # authorities): nothing of it is taken from the draft except the span, which just re-verified.
+        excerpt = (
+            build_excerpt(
+                checked.passage,
+                opinion,
+                self.evidence.attribution_policy,
+                self.evidence.nested_clusters,
+                self.evidence.nested_ambiguous,
+            )
+            if opinion is not None
+            else None
+        )
+        if excerpt is None:
             self.record(
                 ItemKind.QUOTE,
                 Action.DEMOTED,
@@ -361,14 +392,31 @@ class _Run:
             self.unclassified.append(stored)
             return None
         self.quotes_verified += 1
+        binding = checked.binding
+        if excerpt.role is WritingRole.PLURALITY:
+            binding = plurality_binding(binding)
+            if binding != checked.binding:
+                self.record(
+                    ItemKind.CASE,
+                    Action.CORRECTED,
+                    Reason.PLURALITY_BINDING,
+                    cluster_id=cluster_id,
+                )
         good_law = self.good_law(checked.good_law, cluster_id)
         return checked.model_copy(
             update={
                 "case": stored,
-                "good_law": good_law,
+                "excerpt": excerpt,
                 # Never the draft's text: regenerated from the CHECKED stance and binding and the
                 # FINAL good-law status, so it cannot describe a state this method changed.
-                "explanation": explain(checked.stance, checked.binding, good_law.status),
+                "assessment": ModelAssessment(
+                    stance=checked.stance,
+                    relevance=checked.assessment.relevance,
+                    note=assessment_note(checked.stance),
+                ),
+                "binding": binding,
+                "good_law": good_law,
+                "authority_note": authority_note(binding, good_law.status),
             }
         )
 
@@ -549,6 +597,9 @@ class _Run:
         if opinion is None:
             return False
         if not span.text.strip() or len(span.text) > MAX_EVIDENCE_CHARS:
+            return False
+        # A plurality's language is never the COURT's treatment of another case (Step 18d).
+        if excerpt_role(opinion, self.evidence.attribution_policy) is not WritingRole.COURT:
             return False
         return within_eligible(opinion, span.start, span.end, self.evidence.attribution_policy)
 

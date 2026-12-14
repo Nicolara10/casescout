@@ -21,8 +21,15 @@ from casescout.domain.courts import get_courts
 from casescout.domain.enums import BasisCode, BindingStatus, GoodLawStatus
 from casescout.domain.templates import (
     BASIS_TEMPLATES,
+    COLUMN_TITLES,
     CONDITION_TEMPLATES,
+    EXCERPT_TEMPLATE,
+    FRAMING_TEMPLATES,
     GOOD_LAW_TEMPLATES,
+    NESTED_TEMPLATE,
+    PART_HEADINGS,
+    PLURALITY_TEMPLATE,
+    STANCE_TEMPLATES,
     STATUS_TEMPLATES,
 )
 
@@ -116,8 +123,29 @@ def test_input_limits_are_mirrored_in_the_form():
     assert re.search(r'<input[^>]*id="side"[^>]*maxlength="200"', INDEX)
 
 
-def test_the_two_columns_are_labelled_per_the_spec():
-    assert '"Supports you"' in JS and '"Opposing side would cite"' in JS
+def test_the_two_columns_are_labelled_model_assessed_and_never_supports():
+    # Step 18d (D4): the columns say what they are, and the page never asserts that a case
+    # "supports" anything (a stance is the model's opinion). The wording lives in the templates.
+    assert js_map("COLUMN_TITLES") == COLUMN_TITLES
+    assert COLUMN_TITLES == {
+        "SUPPORT": "May help you (model-assessed)",
+        "OPPOSE": "Opposing side may cite (model-assessed)",
+    }
+    assert "Supports you" not in JS and "Opposing side would cite" not in JS
+    prose = [
+        v
+        for table in (
+            "COLUMN_TITLES",
+            "EMPTY_TEXT",
+            "STANCE_TEXT",
+            "EXCERPT_TEXT",
+            "PART_HEADINGS",
+            "FRAMING_TEXT",
+            "FRAMING_LABELS",
+        )
+        for v in js_map(table).values()
+    ]
+    assert not [t for t in prose if re.search(r"\bsupport(?:s|ing)?\b", t, re.I)]
 
 
 # -- parsing the JS tables by name, so a swapped or misfiled entry fails ----------------------
@@ -145,10 +173,13 @@ def js_map(name: str, source: str = JS) -> dict[str, str]:
 
 
 def template_table(table) -> dict[str, str]:
-    return {code.value: text for code, text in table.items()}
+    return {getattr(code, "value", code): text for code, text in table.items()}
 
 
 TEXT_TABLES = {
+    "STANCE_TEXT": STANCE_TEMPLATES,
+    "FRAMING_TEXT": FRAMING_TEMPLATES,
+    "PART_HEADINGS": PART_HEADINGS,
     "STATUS_TEXT": STATUS_TEMPLATES,
     "BASIS_TEXT": BASIS_TEMPLATES,
     "CONDITION_TEXT": CONDITION_TEMPLATES,
@@ -159,6 +190,31 @@ TEXT_TABLES = {
 @pytest.mark.parametrize("name", sorted(TEXT_TABLES))
 def test_js_text_tables_equal_the_server_templates_key_by_key(name):
     assert js_map(name) == template_table(TEXT_TABLES[name])
+
+
+def test_excerpt_text_equals_the_excerpt_templates():
+    assert js_map("EXCERPT_TEXT") == {
+        "VERIFIED": EXCERPT_TEMPLATE,
+        "PLURALITY": PLURALITY_TEMPLATE,
+        "NESTED": NESTED_TEMPLATE,
+    }
+    assert js_map("FRAMING_TEXT").keys() == js_map("FRAMING_LABELS").keys()
+
+
+def test_role_and_nested_tables_cover_their_enums():
+    from casescout.domain import NestedStatus, WritingRole
+
+    assert set(js_map("ROLE_LABELS")) == set(js_map("ROLE_CLASSES")) == {"COURT", "PLURALITY"}
+    assert set(js_map("ROLE_LABELS")) <= {r.value for r in WritingRole}
+    assert set(js_map("NESTED_LABELS")) == {s.value for s in NestedStatus}
+    assert js_map("NESTED_LABELS")["NOT_CHECKED"] == "not independently checked"
+    for cls in [
+        *js_map("ROLE_CLASSES").values(),
+        "chip-framing",
+        "nested-unchecked",
+        "part-assessment",
+    ]:
+        assert re.search(rf"\.{re.escape(cls)}\s*\{{", CSS), f"{cls} has no CSS rule"
 
 
 def test_a_swapped_or_misfiled_label_fails_the_drift_check():
@@ -238,14 +294,24 @@ def test_js_reads_fields_that_exist_on_the_response_models():
     from casescout.domain import ResearchResponse as R
     from casescout.domain.cases import Case
     from casescout.domain.issues import Forum, IssueSummary
-    from casescout.domain.results import BindingAssessment, GoodLawSignal, RankedCase
+    from casescout.domain.results import (
+        BindingAssessment,
+        GoodLawSignal,
+        ModelAssessment,
+        NestedAuthority,
+        RankedCase,
+        VerifiedExcerpt,
+    )
     from casescout.domain.statutes import CitedStatuteRef, FederalStatute
 
     top = set(R.model_fields)
     assert {"issue", "supporting", "opposing", "unclassified_candidates", "statutes"} <= top
     assert {"notices", "verification", "usage", "corpus_as_of", "request_id"} <= top
     expected = {
-        RankedCase: ["case", "passage", "binding", "good_law"],
+        RankedCase: ["case", "excerpt", "assessment", "binding", "good_law"],
+        VerifiedExcerpt: ["span", "role", "context_before", "context_after", "framing", "nested"],
+        ModelAssessment: ["stance", "relevance"],
+        NestedAuthority: ["start", "end", "status", "cluster_id"],
         Case: ["case_name", "citations", "court_id", "date_filed", "precedential_status"],
         BindingAssessment: ["status", "basis", "conditions"],
         GoodLawSignal: ["status", "caution"],
@@ -317,6 +383,13 @@ def check_statute_host_is_an_exact_allowlist(source: str) -> None:
 
 def test_the_case_href_is_built_only_from_cluster_id():
     check_case_href_comes_only_from_cluster_id(JS)
+
+
+def test_a_nested_citation_link_goes_through_the_same_safe_builder():
+    code = strip_comments(JS)
+    # the one nested link is built by caseLink from a numeric id (never a server url or text)
+    assert len(re.findall(r"caseLink\(\s*\{\s*cluster_id:\s*n\.cluster_id\s*\}", code)) == 1
+    assert len(re.findall(r"\bsafeCaseUrl\s*\(", code)) == 2  # the definition and ONE call
 
 
 def test_the_statute_host_check_is_an_exact_allowlist_membership_test():

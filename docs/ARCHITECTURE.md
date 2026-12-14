@@ -493,9 +493,12 @@ A single `index.html` with vanilla JS and hand-written CSS, served from `web/sta
 process, no build step, no CDN, strict CSP. With scripting disabled or failed the form cannot leak
 the description in a URL: the controls carry no `name` (the script reads them by id), the form is
 `method="post"` with no action, the submit button ships `disabled` until the handler is attached,
-and the app disables trailing-slash redirects (a redirect `Location` would reflect a query). Two columns, "Supports you" and "Opposing side would
-cite". Each card shows the passage, cite, court, binding badge with conditions, caution chip, and
-CourtListener link. **Streamlit rejected:** second process and heavy dependency, limited styling,
+and the app disables trailing-slash redirects (a redirect `Location` would reflect a query). Two columns, "May help you (model-assessed)" and "Opposing side may
+cite (model-assessed)". Each card has two visibly separate parts (Step 18d): a **verified excerpt**
+(the court's exact text with a little stored context, the writing role, framing flags and nested
+citations marked "not independently checked") and a **model assessment** (which side the excerpt
+appears to favor, labelled as not verified); then the cite, court, binding badge with conditions,
+caution chip, and CourtListener link. **Streamlit rejected:** second process and heavy dependency, limited styling,
 a rerun model that fits a ~60 s call poorly, and harder to lock down for H5.
 
 ---

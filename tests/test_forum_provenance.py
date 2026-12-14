@@ -50,7 +50,7 @@ from casescout.domain import (
     forum_from_choice,
     get_courts,
 )
-from casescout.domain.templates import BASIS_TEMPLATES, explain
+from casescout.domain.templates import BASIS_TEMPLATES, authority_note
 from casescout.llm import FakeProvider, LLMOutputError
 from casescout.sources import ApiBudget
 from casescout.sources import BudgetLimits as ApiLimits
@@ -348,7 +348,7 @@ def _ranked_with(status, basis, *, court="ca11", conditions=()):
     rc = rc.model_copy(
         update={
             "binding": binding,
-            "explanation": explain(rc.stance, binding, GoodLawStatus.UNKNOWN),
+            "authority_note": authority_note(binding, GoodLawStatus.UNKNOWN),
         }
     )
     store = FakeStore(cases={case.cluster_id: case}, opinions={opinion.opinion_id: opinion})
@@ -374,8 +374,8 @@ def test_verifier_downgrades_a_status_produced_without_a_confirmed_forum(status)
         BasisCode.FORUM_NOT_CONFIRMED,
     )
     assert shown.binding.conditions == []
-    assert BASIS_TEMPLATES[BasisCode.FORUM_NOT_CONFIRMED] in shown.explanation  # regenerated
-    assert "Binding authority in your forum" not in shown.explanation
+    assert BASIS_TEMPLATES[BasisCode.FORUM_NOT_CONFIRMED] in shown.authority_note  # regenerated
+    assert "Binding authority in your forum" not in shown.authority_note
     corrected = [r for r in report.records if r.action is Action.CORRECTED]
     assert [r.reason for r in corrected] == [Reason.FORUM_NOT_CONFIRMED]
 
@@ -406,8 +406,8 @@ def _assert_canonical(shown):
     assert shown.binding == BindingAssessment(
         status=BindingStatus.UNDETERMINED, basis=BasisCode.FORUM_NOT_CONFIRMED, conditions=[]
     )
-    assert "Binding authority in your forum" not in shown.explanation
-    assert "Binding absent" not in shown.explanation and "Subject to" not in shown.explanation
+    assert "Binding authority in your forum" not in shown.authority_note
+    assert "Binding absent" not in shown.authority_note and "Subject to" not in shown.authority_note
 
 
 @pytest.mark.parametrize("status", [BindingStatus.BINDING, BindingStatus.PRESUMPTIVELY_FOLLOWED])

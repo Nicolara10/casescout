@@ -44,7 +44,8 @@ from casescout.agent.state import (
     StepEvent,
 )
 from casescout.agent.statutes import StatuteSource, rank_candidates, resolve
-from casescout.analysis.evidence import CitationLookup, gather
+from casescout.analysis.evidence import CitationLookup, gather, resolve_nested
+from casescout.analysis.excerpt import displayed_ranges
 from casescout.analysis.issues import IssueExtractor, PlanFeedback, to_issue_summary
 from casescout.analysis.rerank import RerankCandidate, normalize_rrf, rerank
 from casescout.analysis.verify import Draft, DraftCandidate, decide
@@ -100,6 +101,17 @@ def remote_check_cost(opinion_count: int) -> int:
     return max(1, opinion_count)
 
 
+def _masked(text: str, start: int, end: int, hidden: tuple[int, int] | None) -> str:
+    """``text[start:end]`` with the ``hidden`` range replaced by spaces (same length)."""
+    piece = text[start:end]
+    if hidden is None:
+        return piece
+    lo, hi = max(hidden[0], start) - start, min(hidden[1], end) - start
+    if lo >= hi:
+        return piece
+    return piece[:lo] + " " * (hi - lo) + piece[hi:]
+
+
 class _LookupRefused(Exception):
     """The per-request Citation Lookup budget is spent (``gather`` treats any error as UNCHECKED)."""
 
@@ -133,7 +145,7 @@ class ResearchAgent:
         model: str | None = None,
         remote_enabled: bool = False,
         limits: BudgetLimits | None = None,
-        stance_prompt_version: str = "v1",
+        stance_prompt_version: str = "v2",
         plan_max_tokens: int = 1024,
         stance_max_tokens: int = 1024,
         attribution_policy: AttributionPolicy = DEFAULT_POLICY,
@@ -462,6 +474,10 @@ class ResearchAgent:
                 statutes=list(state.statutes),
                 unresolved_labels=list(state.unresolved_labels),
             )
+            # Citations shown inside an excerpt are resolved from the local store AS IT IS NOW, before
+            # any lookup or fetch below, and that answer is the one displayed (audit H3): a case
+            # fetched later in this request can never turn a shown citation into a link.
+            nested = resolve_nested(draft, self._store, self._policy)
             keys = self._lookup_keys(state)
             evidence = None
             if keys:
@@ -471,7 +487,9 @@ class ResearchAgent:
                     }
                 )
                 assert self._lookup is not None
-                evidence = gather(probe, self._store, _BudgetedLookup(self._lookup, ledger))
+                evidence = gather(
+                    probe, self._store, _BudgetedLookup(self._lookup, ledger), self._policy, nested
+                )
                 counts["lookup_keys"] = len(keys)
                 fetched = self._fetch_confirmed(state, filters, keys, evidence.citations)
                 counts["fetched"] = len(fetched)
@@ -486,7 +504,7 @@ class ResearchAgent:
                     )
                     evidence = None  # new clusters: gather again (store reads only, no lookup)
             if evidence is None:
-                evidence = gather(draft, self._store, None)
+                evidence = gather(draft, self._store, None, self._policy, nested)
             # The verifier's forum backstop reads the ISSUE's provenance (user selection), never the
             # draft (Step 18b, audit H5).
             state.evidence = evidence.model_copy(
@@ -513,10 +531,16 @@ class ResearchAgent:
         texts: list[str] = []
         for rc in state.ranked[:GOOD_LAW_TOP]:
             for opinion in self._store.get_opinions_for_cluster(rc.case.cluster_id):
-                texts.extend(
-                    opinion.text[a.char_start : a.char_end]
-                    for a in eligible_spans(opinion, self._policy)
+                # NOTHING DISPLAYED may cause a request: the excerpt and its context are masked out
+                # (blanked in place), so a citation shown there is never sent to Citation Lookup.
+                # The rest of the court's writing may still seed the lookup-confirmed-cases feature.
+                shown = (
+                    displayed_ranges(opinion, rc.passage, self._policy)
+                    if opinion.opinion_id == rc.passage.opinion_id
+                    else None
                 )
+                for a in eligible_spans(opinion, self._policy):
+                    texts.append(_masked(opinion.text, a.char_start, a.char_end, shown))
         keys = unstored_citation_keys(self._store, texts, exclude=state.looked_up)
         state.looked_up.update(keys)
         return keys

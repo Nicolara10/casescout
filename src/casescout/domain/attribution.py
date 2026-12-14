@@ -9,8 +9,9 @@ This module is pure and holds the vocabulary plus the ONE read-side gate:
   ``TYPED_BY_SOURCE``: the source filed this writing as its own typed record (``020lead`` or
   ``015unamimous``). A court span is NEVER cut out of an untyped ``010combined`` blob: that record
   is metadata-only under every setting, because where its dissent begins cannot be proven.
-* :class:`AttributionPolicy`: the read-time policy object, injected from composition roots. It has
-  no knobs in 18c (the former heuristic opt-in was removed); Step 18d adds plurality display here.
+* :class:`AttributionPolicy`: the read-time policy object, injected from composition roots. Its one
+  knob (Step 18d) is whether a PLURALITY writing may be displayed; it is, but only ever LABELLED as
+  a plurality (the response carries the writing role; see ``domain.results.VerifiedExcerpt``).
 * :func:`eligible_spans`: THE single chokepoint. Every consumer of attributable text (quote
   verifier, stance cache, good-law, statute selection, evals) calls it; nothing outside
   ``domain.attribution``, ``domain.cases`` (the field), ``store.metadata`` (persistence) and
@@ -21,7 +22,8 @@ Authority by CourtListener ``type`` (see :func:`writing_role`):
 
 ====================================  =========================================================
 ``020lead`` / ``015unamimous``        COURT: the court's own writing (editorial syllabus removed)
-``025plurality``                      PLURALITY: NOT displayed in 18c (18d adds a labelled display)
+``025plurality``                      PLURALITY: displayed (Step 18d), always LABELLED a plurality, and
+                                      never an unlabelled binding holding
 ``030concurrence`` / ``040dissent``   SEPARATE: never the holding (retained and labelled)
 ``035concurrenceinpart``              SEPARATE: ambiguous (part majority, part not), so non-authority
 ``010combined``                       COMBINED: unknown or mixed; metadata-only, never authority
@@ -39,7 +41,7 @@ if TYPE_CHECKING:
     from casescout.domain.cases import Opinion
     from casescout.domain.spans import Span
 
-ATTRIBUTION_VERSION: Final = 2  # 0 = a row written before attribution was versioned (legacy)
+ATTRIBUTION_VERSION: Final = 3  # 0 = a row written before attribution was versioned (legacy)
 
 LEAD_TYPE: Final = "020lead"
 UNANIMOUS_TYPE: Final = "015unamimous"  # misspelled upstream; match it exactly
@@ -102,38 +104,70 @@ class AttributionOutcome(StrEnum):
     COMBINED_NOT_AUTHORITY = "COMBINED_NOT_AUTHORITY"  # untyped record: metadata-only, always
     COMBINED_TYPED_SIBLINGS = "COMBINED_TYPED_SIBLINGS"  # ... and the cluster has typed siblings
     COMBINED_COMPLETENESS_UNKNOWN = "COMBINED_COMPLETENESS_UNKNOWN"  # ... and the set is unproven
-    PLURALITY_WITHHELD = "PLURALITY_WITHHELD"  # 18c does not display a plurality (18d labels it)
+    # LEGACY (rows written by Step 18c; no longer produced, kept so old rows still load). From
+    # Step 18d a plurality is attributed like a court writing and shown with a plurality label.
+    PLURALITY_WITHHELD = "PLURALITY_WITHHELD"
     NOT_AUTHORITY = "NOT_AUTHORITY"  # dissent / concurrence / addendum / unknown type
     EMPTY = "EMPTY"
 
 
 @dataclass(frozen=True, slots=True)
 class AttributionPolicy:
-    """Read-time attribution policy. Built only in composition roots. No knobs in 18c: combined
-    records are never authority and a plurality is not displayed (18d adds the labelled display)."""
+    """Read-time attribution policy. Built only in composition roots. Combined records are never
+    authority under any setting. ``allow_plurality`` lets a ``025plurality`` writing be DISPLAYED
+    (Step 18d); it is never displayed unlabelled: every excerpt carries its writing role."""
+
+    allow_plurality: bool = True
 
 
 DEFAULT_POLICY: Final = AttributionPolicy()
+
+
+def excerpt_role(
+    opinion: Opinion, policy: AttributionPolicy = DEFAULT_POLICY
+) -> WritingRole | None:
+    """The writing role an excerpt of ``opinion`` is shown under: COURT or PLURALITY (the latter only
+    when the policy allows), else ``None``. Derived from the STORED record type, never from a draft.
+    """
+    role = writing_role(opinion.type)
+    if role is WritingRole.COURT:
+        return role
+    if role is WritingRole.PLURALITY and policy.allow_plurality:
+        return role
+    return None
 
 
 def eligible_spans(opinion: Opinion, policy: AttributionPolicy = DEFAULT_POLICY) -> list[Span]:
     """The spans of ``opinion`` that may be shown as the court's own writing. THE chokepoint.
 
     Empty (fail closed) unless ALL hold: the stored attribution version is current; the record's
-    type is ``020lead``/``015unamimous`` (COURT); and its tier is ``TYPED_BY_SOURCE``. The type is
+    type is ``020lead``/``015unamimous`` (COURT) or, when ``policy.allow_plurality``, ``025plurality``
+    (PLURALITY: displayed only with its label); and its tier is ``TYPED_BY_SOURCE``. The type is
     checked here too, so a stored row whose spans disagree with its type (a forged or buggy row,
-    or a combined/plurality/dissent record) still yields nothing.
+    or a combined/dissent record) still yields nothing.
     """
     if opinion.attribution_version != ATTRIBUTION_VERSION:
         return []
-    if writing_role(opinion.type) is not WritingRole.COURT:
+    if excerpt_role(opinion, policy) is None:
         return []
     if opinion.writing_basis is not WritingBasis.TYPED_BY_SOURCE:
         return []
     return list(opinion.attributable_spans)
 
 
+def court_spans(opinion: Opinion, policy: AttributionPolicy = DEFAULT_POLICY) -> list[Span]:
+    """:func:`eligible_spans` restricted to the COURT's own writing: a plurality yields nothing.
+
+    For consumers that treat the text as the COURT's act (a good-law treatment of another case,
+    audit H3 follow-up): a plurality may be DISPLAYED, labelled, but its language is never the
+    court's treatment and must not supply evidence, a verified-quote count, or a rank penalty."""
+    if excerpt_role(opinion, policy) is not WritingRole.COURT:
+        return []
+    return eligible_spans(opinion, policy)
+
+
 __all__ = [
+    "court_spans",
     "ATTRIBUTION_VERSION",
     "COMBINED_TYPE",
     "DEFAULT_POLICY",
@@ -143,6 +177,7 @@ __all__ = [
     "WritingBasis",
     "WritingRole",
     "eligible_spans",
+    "excerpt_role",
     "is_typed",
     "writing_role",
 ]

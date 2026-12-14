@@ -111,7 +111,12 @@ def test_gather_only_reads_it_never_writes():
         unclassified=[candidate(citation=key("5", "U.S.", "7"))],
     )
     gather(d, w.store)
-    assert {name for name, _ in w.store.calls} <= {"get_case", "get_opinion", "cluster_by_citation"}
+    assert {name for name, _ in w.store.calls} <= {
+        "get_case",
+        "get_opinion",
+        "cluster_by_citation",
+        "citation_clusters",
+    }
 
 
 def test_gather_works_against_the_real_metadata_store(tmp_path):

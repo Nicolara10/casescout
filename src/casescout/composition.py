@@ -243,7 +243,7 @@ def build_research_agent(
         neg_search = CourtListenerNegativeTreatment(cl)
 
     # The read-time attribution policy (Step 18c): built here, once. An untyped combined opinion
-    # never yields a displayed passage under any setting, and a plurality is withheld until 18d.
+    # never yields a displayed passage under any setting, and a plurality is displayed only LABELLED.
     attribution = AttributionPolicy()
 
     known_courts = set(get_courts())

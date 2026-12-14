@@ -39,6 +39,7 @@ from casescout.llm import FakeProvider
 from casescout.sources import Priority
 from casescout.sources.courtlistener import BASE_URL
 from casescout.sources.factory import build_courtlistener_client
+from verify_helpers import rc_copy
 
 MINI = Path(__file__).parent / "fixtures" / "evals" / "mini.toml"
 SITUATION = (
@@ -369,7 +370,7 @@ def repoint(run: AgentRun, world, text: str, span_update) -> AgentRun:
     first = first_supporting(run)
     opinion = world.store.get_opinion(first.passage.opinion_id)
     span = first.passage.model_copy(update=span_update(opinion, first))
-    shown = first.model_copy(update={"passage": span})
+    shown = rc_copy(first, passage=span)
     return AgentRun(
         run.response.model_copy(update={"supporting": [shown, *run.response.supporting[1:]]}),
         run.filters,
@@ -394,12 +395,11 @@ def test_a_valid_second_occurrence_of_the_same_text_is_attributed(mini):
             )
         )
         start = text.rindex(quote)
-        shown = first.model_copy(
-            update={
-                "passage": first.passage.model_copy(
-                    update={"start": start, "end": start + len(quote), "text": quote}
-                )
-            }
+        shown = rc_copy(
+            first,
+            passage=first.passage.model_copy(
+                update={"start": start, "end": start + len(quote), "text": quote}
+            ),
         )
         return AgentRun(
             run.response.model_copy(update={"supporting": [shown, *run.response.supporting[1:]]}),
@@ -446,12 +446,11 @@ def test_an_ellipsis_passage_fails_attribution(mini):
         )
         start = text.index("In this")
         end = text.index("\n\n", start)
-        shown = first.model_copy(
-            update={
-                "passage": first.passage.model_copy(
-                    update={"start": start, "end": end, "text": text[start:end]}
-                )
-            }
+        shown = rc_copy(
+            first,
+            passage=first.passage.model_copy(
+                update={"start": start, "end": end, "text": text[start:end]}
+            ),
         )
         return AgentRun(
             run.response.model_copy(update={"supporting": [shown, *run.response.supporting[1:]]}),
