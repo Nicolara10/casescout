@@ -24,6 +24,7 @@ from casescout.domain.enums import (
     ConditionCode,
     CourtLevel,
     CourtSystem,
+    ForumProvenance,
     GoodLawStatus,
     LawType,
     NoticeCode,
@@ -32,7 +33,14 @@ from casescout.domain.enums import (
     Stance,
     UserSide,
 )
-from casescout.domain.issues import Forum, Issue, IssueSummary
+from casescout.domain.issues import (
+    FORUM_CHOICE_COURTS,
+    Forum,
+    ForumChoice,
+    Issue,
+    IssueSummary,
+    forum_from_choice,
+)
 from casescout.domain.results import (
     DISCLAIMER,
     GOOD_LAW_CAUTION,
@@ -90,11 +98,15 @@ __all__ = [
     "SubCategory",
     "FederalStatute",
     "check_report_shape",
+    "FORUM_CHOICE_COURTS",
     "Forum",
+    "ForumChoice",
+    "ForumProvenance",
     "GoodLawSignal",
     "GoodLawStatus",
     "Issue",
     "IssueSummary",
+    "forum_from_choice",
     "LawType",
     "NoticeCode",
     "Opinion",

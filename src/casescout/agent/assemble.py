@@ -23,6 +23,7 @@ from casescout.analysis.verify import VerifiedDraft
 from casescout.domain import (
     NOTICE_TEMPLATES,
     FederalStatute,
+    ForumProvenance,
     NoticeCode,
     ResearchResponse,
     UsageSummary,
@@ -47,6 +48,9 @@ def assemble(
     on-point precedent" notices for an empty list, and the operator-gate notice when the remote
     search is off and the result is weak."""
     codes: list[NoticeCode] = list(notice_codes)
+    # No user-selected court: say why binding effect is not stated (fixed notice, never free text).
+    if verified.issue.forum_provenance is not ForumProvenance.USER_SELECTED:
+        codes.insert(0, NoticeCode.FORUM_UNCONFIRMED)
     if not verified.supporting:
         codes.append(NoticeCode.NO_SUPPORTING_FOUND)
     if not verified.opposing:

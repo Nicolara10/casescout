@@ -6,7 +6,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from casescout.domain.issues import USER_INPUT_MAX_CHARS
+from casescout.domain.issues import USER_INPUT_MAX_CHARS, ForumChoice
 
 SIDE_MAX_CHARS: Final = 200
 # Largest body we will read: 4000 chars at up to 6 bytes each (JSON \uXXXX escapes) + the side +
@@ -19,6 +19,10 @@ class ResearchBody(BaseModel):
 
     situation: str = Field(min_length=1, max_length=USER_INPUT_MAX_CHARS)
     side: str = Field(default="", max_length=SIDE_MAX_CHARS)
+    # OPTIONAL, closed set (Step 18b, audit H5): the court the user selected. Absent or null = not
+    # selected, and then no forum-dependent binding status is stated. An unknown value (or free
+    # text) is a 422; there is deliberately no "other" member.
+    forum: ForumChoice | None = None
 
     @field_validator("situation")
     @classmethod

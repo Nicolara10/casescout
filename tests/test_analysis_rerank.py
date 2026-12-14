@@ -14,6 +14,7 @@ from casescout.domain import (
     CourtLevel,
     CourtSystem,
     Forum,
+    ForumProvenance,
     GoodLawSignal,
     GoodLawStatus,
     Issue,
@@ -28,7 +29,12 @@ from casescout.domain import templates as tpl
 from ingest_helpers import make_case
 
 TRIAL = Forum(system=CourtSystem.FLORIDA, level=CourtLevel.TRIAL, fl_district=3)
-ISSUE = Issue(law_type=LawType.FLORIDA, forum=TRIAL, user_side=UserSide.PLAINTIFF)
+ISSUE = Issue(
+    law_type=LawType.FLORIDA,
+    forum=TRIAL,
+    user_side=UserSide.PLAINTIFF,
+    forum_provenance=ForumProvenance.USER_SELECTED,
+)
 NO_SIGNAL = GoodLawSignal(status=GoodLawStatus.NO_NEGATIVE_SIGNAL_FOUND)
 UNKNOWN = GoodLawSignal(status=GoodLawStatus.UNKNOWN)
 FLAGGED = GoodLawSignal(status=GoodLawStatus.POSSIBLE_NEGATIVE_TREATMENT)
@@ -334,7 +340,12 @@ def test_normalize_rrf_rejects_negative_scores():
 
 def test_unpublished_sister_dca_does_not_outrank_unpublished_own_district_dca_in_rerank():
     dca_forum = Forum(system=CourtSystem.FLORIDA, level=CourtLevel.APPELLATE, fl_district=3)
-    issue = Issue(law_type=LawType.FLORIDA, forum=dca_forum, user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=LawType.FLORIDA,
+        forum=dca_forum,
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     from casescout.domain import PrecedentialStatus
 
     unpub = {"status": PrecedentialStatus.UNPUBLISHED}

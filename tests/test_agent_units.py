@@ -24,6 +24,7 @@ from casescout.domain import (
     CourtLevel,
     CourtSystem,
     Forum,
+    ForumProvenance,
     GoodLawSignal,
     GoodLawStatus,
     Issue,
@@ -110,8 +111,9 @@ def test_resolve_keeps_only_sections_with_text():
 
 ISSUE = Issue(
     law_type=LawType.FEDERAL,
-    forum=Forum(system=CourtSystem.FEDERAL, level=CourtLevel.APPELLATE),
+    forum=Forum(system=CourtSystem.FEDERAL, level=CourtLevel.APPELLATE, federal_circuit="ca11"),
     user_side=UserSide.PLAINTIFF,
+    forum_provenance=ForumProvenance.USER_SELECTED,
 )
 SPAN = SourceSpan(cluster_id=1, opinion_id=10, start=0, end=4, text="abcd")
 
@@ -147,26 +149,34 @@ def test_selfcheck_passes_on_a_good_result():
     sup = [rc(1), rc(2)]
     opp = [rc(3, Stance.SUPPORTS_OPPONENT), rc(4, Stance.SUPPORTS_OPPONENT)]
     stances = {c: stance_result(c) for c in (1, 2, 3, 4)}
-    assert failed_criteria(sup, opp, stances=stances, attempted=4, dropped=0) == []
+    assert (
+        failed_criteria(sup, opp, stances=stances, attempted=4, dropped=0, forum_confirmed=True)
+        == []
+    )
 
 
 def test_selfcheck_each_criterion():
     sup = [rc(1), rc(2)]
     opp = [rc(3, Stance.SUPPORTS_OPPONENT), rc(4, Stance.SUPPORTS_OPPONENT)]
     stances = {c: stance_result(c) for c in (1, 2, 3, 4)}
-    ok = {"stances": stances, "attempted": 4, "dropped": 0}
+    ok = {"stances": stances, "attempted": 4, "dropped": 0, "forum_confirmed": True}
 
     assert failed_criteria(sup[:1], opp, **ok) == [Criterion.FEW_VERIFIED]  # a list has < 2
     assert failed_criteria(sup, [], **ok) == [Criterion.FEW_VERIFIED]
-    assert failed_criteria(sup, opp, stances=stances, attempted=5, dropped=2) == []  # 40% is fine
-    assert failed_criteria(sup, opp, stances=stances, attempted=5, dropped=3) == [
+    assert (
+        failed_criteria(sup, opp, stances=stances, attempted=5, dropped=2, forum_confirmed=True)
+        == []
+    )  # 40% is fine
+    assert failed_criteria(
+        sup, opp, stances=stances, attempted=5, dropped=3, forum_confirmed=True
+    ) == [
         Criterion.HIGH_DROP_RATE  # 60% dropped
     ]
     weak = [rc(i, status=BindingStatus.PERSUASIVE) for i in (1, 2)]
     weak_opp = [rc(i, Stance.SUPPORTS_OPPONENT, BindingStatus.UNDETERMINED) for i in (3, 4)]
     assert failed_criteria(weak, weak_opp, **ok) == [Criterion.NO_BINDING_TOP5]
     low = {c: stance_result(c, 0.49) for c in (1, 2, 3, 4)}
-    assert failed_criteria(sup, opp, stances=low, attempted=4, dropped=0) == [
+    assert failed_criteria(sup, opp, stances=low, attempted=4, dropped=0, forum_confirmed=True) == [
         Criterion.LOW_RELEVANCE
     ]
     # presumptively followed counts as binding-ish
@@ -182,12 +192,12 @@ def test_selfcheck_binding_only_counts_within_the_top_five():
     sup.append(rc(6, status=BindingStatus.BINDING, score=0.1))  # sixth: outside the top 5
     opp = [rc(7, Stance.SUPPORTS_OPPONENT, BindingStatus.PERSUASIVE, 0.2)]
     stances = {c.case.cluster_id: stance_result(c.case.cluster_id) for c in [*sup, *opp]}
-    got = failed_criteria(sup, opp, stances=stances, attempted=7, dropped=0)
+    got = failed_criteria(sup, opp, stances=stances, attempted=7, dropped=0, forum_confirmed=True)
     assert Criterion.NO_BINDING_TOP5 in got and Criterion.FEW_VERIFIED in got
 
 
 def test_selfcheck_empty_everything_fails_all_but_drop_rate():
-    assert failed_criteria([], [], stances={}, attempted=0, dropped=0) == [
+    assert failed_criteria([], [], stances={}, attempted=0, dropped=0, forum_confirmed=True) == [
         Criterion.FEW_VERIFIED,
         Criterion.NO_BINDING_TOP5,
         Criterion.LOW_RELEVANCE,

@@ -54,7 +54,8 @@
     ERIE_STATE_AUTHORITY: "Basis: state authority applied by a federal court on state law.",
     NOT_BINDING_COURT: "Basis: this court's decisions do not bind your forum.",
     NON_PRECEDENTIAL: "Basis: non-precedential decision.",
-    INSUFFICIENT_INPUT: "Basis: forum, district, or law type not sufficiently identified."
+    INSUFFICIENT_INPUT: "Basis: forum, district, or law type not sufficiently identified.",
+    FORUM_NOT_CONFIRMED: "Basis: your court was not selected, so binding effect was not determined."
   };
   var CONDITION_TEXT = {
     SUBJECT_TO_SCOTUS: "Subject to controlling U.S. Supreme Court authority.",
@@ -80,7 +81,7 @@
 
   // Friendly messages keyed by the server's fixed problem code, then by HTTP status.
   var PROBLEM_MESSAGES = {
-    invalid_request: "The request was not accepted. Describe the situation (at most 4000 characters) and keep the side under 200 characters.",
+    invalid_request: "The request was not accepted. Describe the situation (at most 4000 characters), keep the side under 200 characters, and choose your court only from the list.",
     body_too_large: "The request was too large. Please shorten the description.",
     too_many_requests: "The service is busy with other searches. Please try again in a moment.",
     budget_exhausted: "A research quota is used up for now. Please try again later.",
@@ -92,7 +93,7 @@
   var STATUS_MESSAGES = {
     400: "The request was not accepted.",
     413: "The request was too large. Please shorten the description.",
-    422: "The request was not accepted. Describe the situation (at most 4000 characters) and keep the side under 200 characters.",
+    422: "The request was not accepted. Describe the situation (at most 4000 characters), keep the side under 200 characters, and choose your court only from the list.",
     429: "The service is busy with other searches. Please try again in a moment.",
     // Not assumed to be a budget problem: the budget wording needs the problem code (above).
     503: "The service is temporarily unavailable. Please try again later."
@@ -313,6 +314,11 @@
       if (typeof issue.forum.federal_district === "string") {
         forum += ", " + issue.forum.federal_district.toUpperCase();
       }
+      if (typeof issue.forum.federal_circuit === "string") {
+        forum += ", " + issue.forum.federal_circuit.toUpperCase();
+      }
+      // Provenance (Step 18b): only a court the user selected counts as confirmed.
+      forum += issue.forum_provenance === "USER_SELECTED" ? " (you selected)" : " (not confirmed)";
       row("Forum", forum);
     }
     row("Your side", humanize(issue.user_side));
@@ -492,6 +498,9 @@
     event.preventDefault();
     var situation = document.getElementById("situation").value;
     var side = document.getElementById("side").value;
+    // Optional: "" (Not specified) is sent as null. The server accepts only its fixed list of
+    // courts and rejects anything else with a 422.
+    var forum = document.getElementById("forum").value || null;
     if (!situation.trim()) {
       showStatus("Please describe the situation first.", true);
       return;
@@ -514,7 +523,7 @@
     fetch("/research", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ situation: situation, side: side }),
+      body: JSON.stringify({ situation: situation, side: side, forum: forum }),
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal

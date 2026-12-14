@@ -26,6 +26,33 @@
       <label for="side">Which side are you on? (your client's position)</label>
       <input id="side" type="text" maxlength="200" placeholder="e.g. plaintiff, defendant, appellant">
 
+      <label for="forum">Which court are you in? (optional)</label>
+      <select id="forum">
+        <option value="" selected>Not specified (binding effect will not be assessed)</option>
+        <optgroup label="Florida state courts">
+          <option value="FL_SUPREME">Supreme Court of Florida</option>
+          <option value="FL_DCA_1">1st District Court of Appeal</option>
+          <option value="FL_DCA_2">2nd District Court of Appeal</option>
+          <option value="FL_DCA_3">3rd District Court of Appeal</option>
+          <option value="FL_DCA_4">4th District Court of Appeal</option>
+          <option value="FL_DCA_5">5th District Court of Appeal</option>
+          <option value="FL_DCA_6">6th District Court of Appeal (created 2023)</option>
+          <option value="FL_TRIAL_DCA_1">Florida trial court in the 1st District</option>
+          <option value="FL_TRIAL_DCA_2">Florida trial court in the 2nd District</option>
+          <option value="FL_TRIAL_DCA_3">Florida trial court in the 3rd District</option>
+          <option value="FL_TRIAL_DCA_4">Florida trial court in the 4th District</option>
+          <option value="FL_TRIAL_DCA_5">Florida trial court in the 5th District</option>
+          <option value="FL_TRIAL_DCA_6">Florida trial court in the 6th District (created 2023)</option>
+        </optgroup>
+        <optgroup label="Federal courts">
+          <option value="FED_FLND">U.S. District Court, N.D. Florida</option>
+          <option value="FED_FLMD">U.S. District Court, M.D. Florida</option>
+          <option value="FED_FLSD">U.S. District Court, S.D. Florida</option>
+          <option value="FED_CA11">U.S. Court of Appeals, Eleventh Circuit</option>
+        </optgroup>
+      </select>
+      <p class="hint">Pick your court to assess binding authority. If you leave it unspecified, CaseScout still finds cases but does not say whether any of them is binding. Your court is never guessed from your description.</p>
+
       <button id="submit" type="submit" disabled>Research</button>
     </form>
 

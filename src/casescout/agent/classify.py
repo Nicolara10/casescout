@@ -301,4 +301,6 @@ def issue_hash(issue: Issue) -> str:
         "user_side": issue.user_side.value,
         "area_terms": list(issue.area_terms),
     }
+    if forum.federal_circuit is not None:  # only a user-selected forum has one; keeps old hashes
+        payload["federal_circuit"] = forum.federal_circuit
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:32]

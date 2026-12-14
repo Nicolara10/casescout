@@ -12,6 +12,16 @@ weight, an LLM, or I/O, and it is independent of ``authority.authority_weight``.
 
 Rules that apply everywhere
 ---------------------------
+* FORUM PROVENANCE GATE (Step 18b, audit H5; INPUT PROVENANCE, not doctrine). Every table below is
+  read ONLY when ``Issue.forum_provenance`` is ``USER_SELECTED``: the user chose their court from
+  the in-scope list. A forum the model inferred from the description (or none) yields UNDETERMINED
+  / ``FORUM_NOT_CONFIRMED`` (no conditions) for EVERY case, with NO exception: a published U.S.
+  Supreme Court decision on a federal question is UNDETERMINED too until a court is selected. The
+  tables themselves (including SCOTUS binding on a federal question once a forum IS selected) are
+  unchanged by this gate.
+  ATTORNEY / DESIGN QUESTION (deferred): treating SCOTUS-on-a-federal-question as forum-INDEPENDENT
+  is DEFERRED. It needs a signal INDEPENDENT of the planner (``law_type`` is model-inferred) that
+  the holding resolves the federal question, plus attorney sign-off. Until then we fail closed.
 * Inter-district conflict state is ALWAYS "unchecked" in the MVP (no conflict detection), so the
   Pardo row can never resolve to BINDING (it yields UNDETERMINED + ``INTER_DISTRICT_CONFLICT_UNCHECKED``).
 * ``UNDETERMINED`` (+ ``INSUFFICIENT_INPUT``) whenever a needed input is unknown: an unmodeled
@@ -87,13 +97,21 @@ legal correctness a Florida practitioner must check.
 
 * EXTENSION E1: row 2.4. §12.2 does not say how scotus or federal courts rank in a DCA forum; they
   are read as rows 1.4 / 1.5 (the rows depend only on the forum being a state court).
-* ASSUMPTION A1: a federal APPELLATE forum is the 11th Cir.
-* ASSUMPTION A2: a federal forum with no ``federal_district`` is assumed to sit in the 11th Circuit
-  (every in-scope federal forum does, and ``ca11`` binds every 11th Cir. district court, so the
-  district does not matter). Out-of-scope federal forums are not modeled. Confirm at review.
-* ASSUMPTION A3: a federal TRIAL forum whose ``federal_district`` is not a registry district court
-  is out of scope (UNDETERMINED).
-* ASSUMPTION A4: a federal SUPREME forum (SCOTUS itself) is out of scope (UNDETERMINED).
+* REMOVED (Step 18b, audit H5): former ASSUMPTIONS A1 (a federal APPELLATE forum is the 11th Cir.)
+  and A2 (a federal forum with no ``federal_district`` sits in the 11th Cir.). A federal forum is
+  now modeled only with a confirmed in-scope district (``flnd``/``flmd``/``flsd``) or
+  ``federal_circuit == "ca11"``; anything else is unspecified and UNDETERMINED. This is strictly
+  more conservative. ATTORNEY QUESTION (a), FYI: confirm the removal. The labels A1/A2 are retired,
+  not reused.
+* ASSUMPTION A3: a federal TRIAL forum whose ``federal_district`` is missing or is not a registry
+  district court is out of scope / unspecified (UNDETERMINED).
+* ASSUMPTION A4: a federal SUPREME forum (SCOTUS itself) is out of scope (UNDETERMINED). It can be
+  It is not a selectable forum (``ForumChoice`` has no SCOTUS member; SCOTUS is only ever a CASE's
+  court), so this row is reachable only by constructing a ``Forum`` directly.
+* ATTORNEY QUESTION (c), design question for the Florida-practitioner review: every status,
+  including a published SCOTUS federal-question decision, stays UNDETERMINED until the user selects
+  a court. SCOTUS-as-forum-independent is deferred (see the provenance gate above); the attorney may
+  relax it later once a planner-independent signal exists.
 * ASSUMPTION A5: a court id outside the registry (e.g. a Florida circuit or county court) cannot
   be assessed (UNDETERMINED).
 * ASSUMPTION A6: when a cell would bind, any precedential status other than Published or
@@ -144,6 +162,7 @@ from casescout.domain import (
     CourtLevel,
     CourtSystem,
     Forum,
+    ForumProvenance,
     Issue,
     LawType,
     PrecedentialStatus,
@@ -214,8 +233,17 @@ class _Relation(Enum):
     UNKNOWN = auto()  # case district missing, or inconsistent with its date
 
 
+_FORUM_NOT_CONFIRMED: Final = _Cell(_B.UNDETERMINED, _X.FORUM_NOT_CONFIRMED)
+
+
 def assess(case: Case, issue: Issue) -> BindingAssessment:
-    """§12.2: the binding status of ``case`` for ``issue``'s forum and law type. Pure."""
+    """§12.2: the binding status of ``case`` for ``issue``'s forum and law type. Pure.
+
+    Forum provenance gate (Step 18b, audit H5): the tables are consulted only for a forum the user
+    SELECTED. Otherwise the result is UNDETERMINED / ``FORUM_NOT_CONFIRMED`` with no conditions, for
+    every case (no exception; see the module docstring)."""
+    if issue.forum_provenance is not ForumProvenance.USER_SELECTED:
+        return _to_assessment(_FORUM_NOT_CONFIRMED)
     # Branches in a fixed order: federal question first, so its basis is the one reported when
     # MIXED/UNKNOWN branches agree.
     if issue.law_type is LawType.FEDERAL:
@@ -267,7 +295,7 @@ def _cell_for(case: Case, forum: Forum, law: LawType) -> _Cell:
 
 
 def _forum_group(forum: Forum, courts: Mapping[str, CourtInfo]) -> _Group | None:
-    """Which §12.2 forum group applies, or None when the forum is not modeled."""
+    """Which §12.2 forum group applies, or None when the forum is not modeled / unspecified."""
     if forum.system is CourtSystem.FLORIDA:
         return {
             CourtLevel.TRIAL: _Group.STATE_TRIAL,
@@ -276,18 +304,20 @@ def _forum_group(forum: Forum, courts: Mapping[str, CourtInfo]) -> _Group | None
         }[forum.level]
     if forum.level is CourtLevel.SUPREME:
         return None  # ASSUMPTION A4: SCOTUS as the forum is out of scope
-    if forum.level is CourtLevel.TRIAL and forum.federal_district is not None:
-        district = courts.get(forum.federal_district)
+    if forum.level is CourtLevel.TRIAL:
+        district = None if forum.federal_district is None else courts.get(forum.federal_district)
         if (
             district is None
             or district.system is not CourtSystem.FEDERAL
             or district.level is not CourtLevel.TRIAL
         ):
-            return None  # ASSUMPTION A3: not a federal district court we model
-    # ASSUMPTION A1: a federal APPELLATE forum is the 11th Cir.
-    # ASSUMPTION A2: a federal forum with no federal_district is assumed to sit in the 11th Cir.
-    # (out-of-scope federal forums are not modeled); ca11 binds every district in the circuit.
-    return _Group.FEDERAL
+            return None  # ASSUMPTION A3: missing or not a federal district court we model
+        return _Group.FEDERAL
+    # Federal APPELLATE: only a confirmed ``ca11`` is modeled. (Removed, Step 18b: a federal forum
+    # with no district / no circuit used to be assumed to sit in the 11th Cir.)
+    if forum.federal_circuit == _CA11 and _CA11 in courts:
+        return _Group.FEDERAL
+    return None
 
 
 def _court_kind(court: CourtInfo, case: Case) -> _Kind:

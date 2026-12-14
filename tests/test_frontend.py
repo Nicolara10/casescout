@@ -249,8 +249,15 @@ def test_js_reads_fields_that_exist_on_the_response_models():
         Case: ["case_name", "citations", "court_id", "date_filed", "precedential_status"],
         BindingAssessment: ["status", "basis", "conditions"],
         GoodLawSignal: ["status", "caution"],
-        IssueSummary: ["law_type", "forum", "user_side", "area_terms", "user_input_echo"],
-        Forum: ["system", "level", "fl_district", "federal_district"],
+        IssueSummary: [
+            "law_type",
+            "forum",
+            "forum_provenance",
+            "user_side",
+            "area_terms",
+            "user_input_echo",
+        ],
+        Forum: ["system", "level", "fl_district", "federal_district", "federal_circuit"],
         FederalStatute: ["kind", "title", "section", "heading", "text", "source_url"],
         CitedStatuteRef: ["citation_text"],
     }

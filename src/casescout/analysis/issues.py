@@ -32,8 +32,15 @@ from pydantic import create_model as _create_model
 from casescout.analysis.prompts import ISSUE_SYSTEM_PROMPT, delimit, neutralize
 from casescout.domain.base import FlDistrict
 from casescout.domain.courts import get_courts
-from casescout.domain.enums import CourtLevel, CourtSystem, LawType, UserSide
-from casescout.domain.issues import USER_INPUT_MAX_CHARS, Forum, Issue, IssueSummary
+from casescout.domain.enums import CourtLevel, CourtSystem, ForumProvenance, LawType, UserSide
+from casescout.domain.issues import (
+    USER_INPUT_MAX_CHARS,
+    Forum,
+    ForumChoice,
+    Issue,
+    IssueSummary,
+    forum_from_choice,
+)
 from casescout.domain.vocab import TermId, VocabTerm, get_vocab
 from casescout.llm.base import LLMProvider
 
@@ -92,7 +99,11 @@ def federal_district_ids() -> tuple[str, ...]:
 
 class ExtractedForum(BaseModel):
     """``Forum`` as the model may write it. The factory narrows ``federal_district`` to an enum of
-    real federal district court ids; an unknown id is dropped to ``None`` (never invented)."""
+    real federal district court ids; an unknown id is dropped to ``None`` (never invented).
+
+    The model's forum is a GUESS from the description. It scopes retrieval only: it is never
+    ``USER_SELECTED``, so it cannot support a binding status (Step 18b, audit H5). A dropped or
+    absent district stays unspecified (``None``); nothing downstream turns it into a circuit."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -215,6 +226,10 @@ class IssueExtractor:
     saw a neutralized form of it. A ``side`` that is a ``UserSide`` (or its exact name)
     is the user's declaration and always wins; free-text sides are shown to the model, which maps
     them to a ``UserSide``.
+
+    A ``forum`` (a :class:`ForumChoice`) is the user's own selection and likewise always wins: the
+    issue's forum is built from it and marked ``USER_SELECTED``. Without one the model's forum is
+    kept for retrieval scope only and marked ``MODEL_INFERRED`` (Step 18b, audit H5).
     """
 
     def __init__(
@@ -244,9 +259,12 @@ class IssueExtractor:
         situation: str,
         side: str | UserSide | None = None,
         feedback: PlanFeedback | None = None,
+        forum: ForumChoice | None = None,
     ) -> str:
         declared, free_side = _declared_side(side)
         parts = []
+        if forum is not None:
+            parts.append(f"<declared_forum>{ForumChoice(forum).value}</declared_forum>")
         if declared is not None:
             parts.append(f"<declared_side>{declared.value}</declared_side>")
         if free_side is not None:
@@ -272,6 +290,7 @@ class IssueExtractor:
         side: str | UserSide | None = None,
         *,
         feedback: PlanFeedback | None = None,
+        forum: ForumChoice | None = None,
     ) -> Issue:
         if not situation.strip():
             raise ValueError("situation is empty")
@@ -285,23 +304,32 @@ class IssueExtractor:
 
         result = self._provider.complete_structured(
             ISSUE_SYSTEM_PROMPT,
-            self.build_user_message(situation, side, feedback),
+            self.build_user_message(situation, side, feedback, forum),
             self._schema,
             max_tokens=self._max_tokens,
         )
         out = result.value
         terms = list(dict.fromkeys(t for t in out.area_terms if t in self._vocab))
         district = out.forum.federal_district
-        forum = Forum(
-            system=out.forum.system,
-            level=out.forum.level,
-            fl_district=out.forum.fl_district,
-            # second layer: never carry a court id that is not a real federal district court
-            federal_district=district if district in federal_district_ids() else None,
-        )
+        if forum is not None:
+            # The user's selection replaces the model's guess entirely (as a declared side does).
+            issue_forum = forum_from_choice(ForumChoice(forum))
+            provenance = ForumProvenance.USER_SELECTED
+        else:
+            issue_forum = Forum(
+                system=out.forum.system,
+                level=out.forum.level,
+                fl_district=out.forum.fl_district,
+                # second layer: never carry a court id that is not a real federal district court.
+                # An unknown id becomes None = UNSPECIFIED; it is never defaulted to a court
+                # (binding no longer assumes the 11th Cir.: Step 18b, audit H5).
+                federal_district=district if district in federal_district_ids() else None,
+            )
+            provenance = ForumProvenance.MODEL_INFERRED
         return Issue(
             law_type=out.law_type,
-            forum=forum,
+            forum=issue_forum,
+            forum_provenance=provenance,
             user_side=declared if declared is not None else out.user_side,
             area_terms=terms[:MAX_AREA_TERMS],
             local_queries=list(out.local_queries),
@@ -320,5 +348,6 @@ def to_issue_summary(issue: Issue, situation: str) -> IssueSummary:
         forum=issue.forum,
         user_side=issue.user_side,
         area_terms=list(issue.area_terms),
+        forum_provenance=issue.forum_provenance,
         user_input_echo=situation,
     )

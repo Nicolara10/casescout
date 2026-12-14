@@ -113,9 +113,9 @@ def malicious_response():
     }
 
 
-def drive(tmp_path, responses, js: Path | None = None) -> dict:
+def drive(tmp_path, responses, js: Path | None = None, forum: str = "") -> dict:
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"responses": responses}), encoding="utf-8")
+    config.write_text(json.dumps({"responses": responses, "forum": forum}), encoding="utf-8")
     done = subprocess.run(
         [NODE, str(HARNESS), str(js or STATIC_DIR / "app.js"), str(config)],
         capture_output=True,
@@ -326,3 +326,50 @@ def test_a_hostile_or_malformed_currency_value_is_never_displayed(tmp_path, host
     assert "currency unknown. Confirm the current text." in done["resultsText"]
     assert "current through" not in done["resultsText"]  # the malformed date was not shown
     assert out["sinks"] == []  # still text sinks only
+
+
+# -- Step 18b: the optional court selection ----------------------------------------------------
+
+
+def _sent_body(out: dict) -> dict:
+    [request] = out["fetched"]
+    return json.loads(request["body"])
+
+
+def test_the_form_sends_the_selected_court_or_null(tmp_path):
+    ok = [{"ok": True, "status": 200, "body": {"issue": {}, "notices": []}}]
+    picked = drive(tmp_path, ok, forum="FED_CA11")
+    assert _sent_body(picked)["forum"] == "FED_CA11"
+    blank = drive(tmp_path, ok)
+    assert _sent_body(blank)["forum"] is None  # "Not specified" is null, never ""
+
+
+def _issue_response(provenance: str) -> dict:
+    return {
+        "notices": [],
+        "issue": {
+            "law_type": "FEDERAL",
+            "user_side": "PLAINTIFF",
+            "area_terms": [],
+            "user_input_echo": "x",
+            "forum_provenance": provenance,
+            "forum": {
+                "system": "FEDERAL",
+                "level": "APPELLATE",
+                "fl_district": None,
+                "federal_district": None,
+                "federal_circuit": "ca11" if provenance == "USER_SELECTED" else None,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("provenance", "label"),
+    [("USER_SELECTED", "(you selected)"), ("MODEL_INFERRED", "(not confirmed)")],
+)
+def test_the_page_says_whether_the_forum_was_selected(tmp_path, provenance, label):
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": _issue_response(provenance)}])
+    text = out["states"][-1]["done"]["resultsText"]
+    assert label in text
+    assert ("(not confirmed)" in text) == (provenance != "USER_SELECTED")

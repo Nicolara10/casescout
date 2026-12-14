@@ -652,6 +652,7 @@ def test_issue_summary_has_no_free_text_field_except_user_echo():
         "forum",
         "user_side",
         "area_terms",
+        "forum_provenance",
         "user_input_echo",
     }
 

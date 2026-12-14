@@ -18,6 +18,7 @@ from casescout.domain import (
     NOTICE_TEMPLATES,
     BindingStatus,
     FederalStatute,
+    ForumChoice,
     NoticeCode,
     ResearchResponse,
     Stance,
@@ -30,7 +31,8 @@ def run(world, situation: str = SITUATION, side="PLAINTIFF") -> ResearchResponse
 
 def test_happy_path_end_to_end(tmp_path):
     world = build(tmp_path)
-    response = run(world)
+    # A court is selected: binding status is only ever stated for a user-selected forum (18b).
+    response = world.agent.run(ResearchRequest(SITUATION, "PLAINTIFF", ForumChoice.FED_CA11))
 
     assert isinstance(response, ResearchResponse)
     supporting = {r.case.cluster_id for r in response.supporting}
@@ -124,6 +126,7 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
         ConditionCode,
         CourtLevel,
         CourtSystem,
+        ForumProvenance,
         GoodLawStatus,
         LawType,
         PrecedentialStatus,
@@ -139,6 +142,7 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
         "user_side": set(UserSide),
         "system": set(CourtSystem),
         "level": set(CourtLevel),
+        "forum_provenance": set(ForumProvenance),
         "stance": set(Stance),
         "status": set(BindingStatus) | set(GoodLawStatus),
         "basis": set(BasisCode),

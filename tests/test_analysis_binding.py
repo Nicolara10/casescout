@@ -27,6 +27,7 @@ from casescout.domain import (
     CourtLevel,
     CourtSystem,
     Forum,
+    ForumProvenance,
     Issue,
     LawType,
     PrecedentialStatus,
@@ -50,11 +51,18 @@ def dca_forum(district: int | None = 3) -> Forum:
 
 FLA_FORUM = Forum(system=CourtSystem.FLORIDA, level=CourtLevel.SUPREME)
 FED_DISTRICT = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.TRIAL, federal_district="flsd")
-CA11_FORUM = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.APPELLATE)
+CA11_FORUM = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.APPELLATE, federal_circuit="ca11")
 
 
 def run(forum: Forum, law: LawType, court_id: str, **case_kwargs):
-    issue = Issue(law_type=law, forum=forum, user_side=UserSide.PLAINTIFF)
+    # The tables are read only for a forum the user SELECTED (Step 18b); the doctrine cells below
+    # are exactly the pre-18b cells, so this file doubles as the "tables unchanged" golden check.
+    issue = Issue(
+        law_type=law,
+        forum=forum,
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     result = assess(make_case(court_id=court_id, **case_kwargs), issue)
     return result.status, result.basis, result.conditions
 
@@ -302,9 +310,15 @@ def test_unmodeled_forums_are_undetermined():
         assert run(forum, FQ, "scotus") == cell(B.UNDETERMINED, X.INSUFFICIENT_INPUT)
 
 
-def test_federal_trial_forum_without_district_still_follows_the_circuit():
-    forum = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.TRIAL)
-    assert run(forum, FQ, "ca11") == CIRCUIT_FQ
+def test_federal_forum_without_a_district_or_circuit_is_unspecified_not_the_11th_cir():
+    # Former ASSUMPTIONS A1/A2 removed (Step 18b, audit H5): an unspecified federal forum is never
+    # defaulted to the Eleventh Circuit, so even a published ca11 case is UNDETERMINED.
+    insufficient = cell(B.UNDETERMINED, X.INSUFFICIENT_INPUT)
+    no_district = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.TRIAL)
+    no_circuit = Forum(system=CourtSystem.FEDERAL, level=CourtLevel.APPELLATE)
+    for forum in (no_district, no_circuit):
+        for law in (FQ, FL, MIXED, UNK):
+            assert run(forum, law, "ca11") == insufficient
 
 
 # -- date-dependent district identity (6th DCA, 2023) -------------------------------------------
@@ -440,7 +454,12 @@ def test_mixed_with_unpublished_agrees_on_persuasive():
 
 def test_assess_is_deterministic_and_does_not_mutate_inputs():
     case = make_case(court_id=DCA, fl_district=3, date_filed=AFTER_6TH)
-    issue = Issue(law_type=FQ, forum=trial(3), user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=FQ,
+        forum=trial(3),
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     before = (case.model_dump(), issue.model_dump())
     first, second = assess(case, issue), assess(case, issue)
     assert first == second
@@ -449,7 +468,12 @@ def test_assess_is_deterministic_and_does_not_mutate_inputs():
 
 def test_conditions_are_a_fresh_list_per_call():
     case = make_case(court_id="fla")
-    issue = Issue(law_type=FQ, forum=trial(3), user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=FQ,
+        forum=trial(3),
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     first = assess(case, issue)
     first.conditions.append(C.INTER_DISTRICT_CONFLICT_UNCHECKED)
     assert assess(case, issue).conditions == [C.SUBJECT_TO_SCOTUS]
@@ -497,7 +521,8 @@ def test_review_register_tags_are_present_and_each_has_a_code_site():
     tagged = re.findall(
         r"(ASSUMPTION|EXTENSION|PRACTITIONER-REVIEW) ([AEP]\d+)", source[:docstring_end]
     )
-    assert {t for _, t in tagged} >= {"E1", "A1", "A2", "A9", "A11", "P1", "P2"}
+    assert {t for _, t in tagged} >= {"E1", "A9", "A11", "P1", "P2"}
+    assert not {"A1", "A2"} & {t for _, t in tagged}  # retired in Step 18b (audit H5)
     # every register entry except the catch-all (P5) and the 'document-only' ones is cited in code
     for tag in {t for _, t in tagged} - {"P5", "A7"}:
         assert tag in code, f"{tag} is in the register but has no code site"

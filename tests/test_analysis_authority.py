@@ -13,6 +13,7 @@ from casescout.domain import (
     CourtLevel,
     CourtSystem,
     Forum,
+    ForumProvenance,
     Issue,
     LawType,
     PrecedentialStatus,
@@ -27,7 +28,12 @@ DCA = "fladistctapp"
 
 
 def weight(forum: Forum, law: LawType, court_id: str, **case_kwargs) -> float:
-    issue = Issue(law_type=law, forum=forum, user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=law,
+        forum=forum,
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     return authority_weight(make_case(court_id=court_id, **case_kwargs), issue)
 
 
@@ -111,7 +117,12 @@ def test_weight_follows_the_forum():
 
 def test_precomputed_assessment_is_used_and_equals_recomputation():
     case = make_case(court_id="ca11")
-    issue = Issue(law_type=LawType.FEDERAL, forum=FED, user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=LawType.FEDERAL,
+        forum=FED,
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     assessment = assess(case, issue)
     assert authority_weight(case, issue, assessment) == authority_weight(case, issue) == 0.90
 
@@ -119,7 +130,12 @@ def test_precomputed_assessment_is_used_and_equals_recomputation():
 def test_weight_is_independent_of_cite_count_and_name():
     a = make_case(court_id="ca11", name="A v. B")
     b = a.model_copy(update={"cite_count": 9999, "case_name": "Z v. Y"})
-    issue = Issue(law_type=LawType.FEDERAL, forum=FED, user_side=UserSide.PLAINTIFF)
+    issue = Issue(
+        law_type=LawType.FEDERAL,
+        forum=FED,
+        user_side=UserSide.PLAINTIFF,
+        forum_provenance=ForumProvenance.USER_SELECTED,
+    )
     assert authority_weight(a, issue) == authority_weight(b, issue)
 
 

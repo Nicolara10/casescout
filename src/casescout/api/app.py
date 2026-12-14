@@ -204,7 +204,7 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
             {
                 (
                     str(e["loc"][1])
-                    if len(e["loc"]) > 1 and e["loc"][1] in ("situation", "side")
+                    if len(e["loc"]) > 1 and e["loc"][1] in ("situation", "side", "forum")
                     else "body"
                 )
                 for e in exc.errors()
@@ -259,7 +259,9 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
         try:
             result = await run_in_threadpool(
                 current.agent.run,
-                ResearchRequest(situation=body.situation, side=body.side.strip() or None),
+                ResearchRequest(
+                    situation=body.situation, side=body.side.strip() or None, forum=body.forum
+                ),
             )
         except Exception as exc:
             # Class name only: the message and traceback may hold user text, URLs or model output.
@@ -315,7 +317,9 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
         try:
             result = await run_in_threadpool(
                 comparer.run,
-                ResearchRequest(situation=body.situation, side=body.side.strip() or None),
+                ResearchRequest(
+                    situation=body.situation, side=body.side.strip() or None, forum=body.forum
+                ),
             )
             # The last gate: no baseline free text can leave. (The engine already checked that
             # verified items are store text; this re-checks the shape for any ``Comparer``.)

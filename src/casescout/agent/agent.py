@@ -51,8 +51,10 @@ from casescout.analysis.verify import Draft, DraftCandidate, decide
 from casescout.domain import (
     CitationKey,
     CitationStatus,
+    ForumProvenance,
     GoodLawSignal,
     GoodLawStatus,
+    Issue,
     NoticeCode,
     RankedCase,
     ResearchResponse,
@@ -79,6 +81,11 @@ PLAN_ATTEMPTS: Final = 2  # a plan whose output fails validation is asked once m
 # attributable text ("no_attributable_text") never reached the model, so it is not a "drop".
 _FAILED_REASONS: Final = frozenset({"no_verified_stance", "llm_error", "classify_crashed"})
 _UNKNOWN_SIGNAL: Final = GoodLawSignal(status=GoodLawStatus.UNKNOWN)
+
+
+def _forum_confirmed(issue: Issue | None) -> bool:
+    """True only when the user SELECTED their court (Step 18b, audit H5)."""
+    return issue is not None and issue.forum_provenance is ForumProvenance.USER_SELECTED
 
 
 def remote_check_cost(opinion_count: int) -> int:
@@ -211,7 +218,9 @@ class ResearchAgent:
             failure: Exception | None = None
             for _ in range(PLAN_ATTEMPTS):
                 try:
-                    issue = extractor.extract(request.situation, request.side, feedback=feedback)
+                    issue = extractor.extract(
+                        request.situation, request.side, feedback=feedback, forum=request.forum
+                    )
                     break
                 except LLMBudgetExceeded:
                     if state.issue is None:
@@ -472,9 +481,13 @@ class ResearchAgent:
                     evidence = None  # new clusters: gather again (store reads only, no lookup)
             if evidence is None:
                 evidence = gather(draft, self._store, None)
-            state.evidence = evidence
+            # The verifier's forum backstop reads the ISSUE's provenance (user selection), never the
+            # draft (Step 18b, audit H5).
+            state.evidence = evidence.model_copy(
+                update={"forum_confirmed": _forum_confirmed(state.issue)}
+            )
         with self._step(state, "verify") as counts:
-            verified, report = decide(draft, evidence)
+            verified, report = decide(draft, state.evidence)
             state.verified, state.verification = verified, report
             counts["dropped"] = report.summary.items_dropped
             counts["hallucination_events"] = report.summary.hallucination_events
@@ -580,6 +593,7 @@ class ResearchAgent:
                 stances=state.stances,
                 attempted=attempted,
                 dropped=failures + max(0, lost_in_verify),
+                forum_confirmed=_forum_confirmed(state.issue),
             )
             counts["failed_criteria"] = len(failed)
         return failed

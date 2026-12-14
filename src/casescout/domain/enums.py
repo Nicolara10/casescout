@@ -20,6 +20,15 @@ class CourtLevel(StrEnum):
     TRIAL = "TRIAL"
 
 
+class ForumProvenance(StrEnum):
+    """Where the issue's forum came from (Step 18b, audit H5). Only ``USER_SELECTED`` may support a
+    forum-dependent binding status; a forum the model inferred from the description is used for
+    retrieval scope only."""
+
+    USER_SELECTED = "USER_SELECTED"
+    MODEL_INFERRED = "MODEL_INFERRED"
+
+
 class CitationStatus(StrEnum):
     """Outcome of checking a reporter citation (§6.2, §8.2)."""
 
@@ -110,6 +119,8 @@ class BasisCode(StrEnum):
     NOT_BINDING_COURT = "NOT_BINDING_COURT"  # court has no binding force on the forum
     NON_PRECEDENTIAL = "NON_PRECEDENTIAL"  # unpublished; persuasive at most
     INSUFFICIENT_INPUT = "INSUFFICIENT_INPUT"  # forum, district, or law type unknown
+    # The user did not select their court (Step 18b, audit H5): no forum-dependent status is stated.
+    FORUM_NOT_CONFIRMED = "FORUM_NOT_CONFIRMED"
 
 
 class ConditionCode(StrEnum):
@@ -144,3 +155,5 @@ class NoticeCode(StrEnum):
     STATUTE_UNAVAILABLE = "STATUTE_UNAVAILABLE"  # a statute lookup failed or returned no text
     # A shown statute's edition is not known to be current (govinfo gave no ``current_through``).
     STATUTE_CURRENCY_UNKNOWN = "STATUTE_CURRENCY_UNKNOWN"
+    # The user did not select their court, so binding effect was not assessed (Step 18b, audit H5).
+    FORUM_UNCONFIRMED = "FORUM_UNCONFIRMED"

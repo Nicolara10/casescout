@@ -103,6 +103,7 @@ function snapshot() {
 (async () => {
   doc.getElementById("situation").value = config.situation || "a situation";
   doc.getElementById("side").value = config.side || "";
+  doc.getElementById("forum").value = config.forum || "";
   const submit = doc.getElementById("research-form").listeners.submit;
   const states = [];
   for (let i = 0; i < config.responses.length; i++) {

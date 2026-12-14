@@ -56,6 +56,9 @@ BASIS_TEMPLATES: Final[dict[BasisCode, str]] = {
     BasisCode.NOT_BINDING_COURT: "Basis: this court's decisions do not bind your forum.",
     BasisCode.NON_PRECEDENTIAL: "Basis: non-precedential decision.",
     BasisCode.INSUFFICIENT_INPUT: "Basis: forum, district, or law type not sufficiently identified.",
+    BasisCode.FORUM_NOT_CONFIRMED: (
+        "Basis: your court was not selected, so binding effect was not determined."
+    ),
 }
 CONDITION_TEMPLATES: Final[dict[ConditionCode, str]] = {
     ConditionCode.SUBJECT_TO_SCOTUS: "Subject to controlling U.S. Supreme Court authority.",
@@ -124,6 +127,7 @@ NOTICE_TEMPLATES: Final[dict[NoticeCode, str]] = {
         "A follow-up search pass could not be completed; results from the earlier pass are shown."
     ),
     NoticeCode.STATUTE_UNAVAILABLE: ("Some statutes could not be retrieved and are not shown."),
+    NoticeCode.FORUM_UNCONFIRMED: ("Select your court to see whether each case is binding there."),
     NoticeCode.STATUTE_CURRENCY_UNKNOWN: (
         "The currency of some statute text could not be determined; confirm the current "
         "version of each statute before relying on it."

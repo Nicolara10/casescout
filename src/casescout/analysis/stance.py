@@ -123,6 +123,8 @@ def _matter(issue: Issue) -> str:
         lines.append(f"fl_district: {forum.fl_district}")
     if forum.federal_district is not None:
         lines.append(f"federal_district: {forum.federal_district}")
+    if forum.federal_circuit is not None:
+        lines.append(f"federal_circuit: {forum.federal_circuit}")
     lines.append(f"user_side: {issue.user_side.value}")
     lines.append("area_terms: " + (", ".join(issue.area_terms) or "none"))
     return "<matter>\n" + "\n".join(lines) + "\n</matter>"

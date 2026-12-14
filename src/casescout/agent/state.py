@@ -15,6 +15,7 @@ from casescout.analysis.verify import VerificationEvidence, VerificationReport, 
 from casescout.domain import (
     Case,
     CitationKey,
+    ForumChoice,
     GoodLawSignal,
     Issue,
     IssueSummary,
@@ -30,17 +31,22 @@ from casescout.retrieval import SearchFilters
 
 @dataclass(frozen=True, slots=True)
 class ResearchRequest:
-    """The user's input: the situation text and their side (an enum, or free text up to 200
-    characters). Lengths are enforced by the planner (``IssueExtractor``)."""
+    """The user's input: the situation text, their side (an enum, or free text up to 200
+    characters) and, optionally, the court they selected. Lengths are enforced by the planner
+    (``IssueExtractor``). ``forum=None`` means NOT SELECTED: binding status is then not stated
+    (Step 18b, audit H5)."""
 
     situation: str
     side: str | UserSide | None = None
+    forum: ForumChoice | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.situation, str) or not self.situation.strip():
             raise ValueError("situation is empty")
         if len(self.situation) > USER_INPUT_MAX_CHARS:
             raise ValueError(f"situation exceeds {USER_INPUT_MAX_CHARS} characters")
+        if self.forum is not None and not isinstance(self.forum, ForumChoice):
+            raise ValueError("forum is not a known court choice")
 
 
 @dataclass(frozen=True, slots=True)

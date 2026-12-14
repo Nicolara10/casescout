@@ -45,7 +45,8 @@ HOW TO FILL THE FIELDS:
 - law_type: FEDERAL, FLORIDA, MIXED, or UNKNOWN when the matter does not say.
 - forum: the court system and level the matter is (or will be) in. If a Florida District Court of \
 Appeal district (1-6) or a federal district court id (such as "flsd") is stated, fill it; \
-otherwise leave it null.
+otherwise leave it null. If <declared_forum> is present it is the user's own choice of court; \
+it overrides your guess.
 - user_side: the procedural role of the user's side. If <declared_side> is present it is the \
 user's own choice; use it.
 - area_terms: pick only from the allowed enum values that clearly fit; an empty list is fine.

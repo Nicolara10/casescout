@@ -39,7 +39,12 @@ TRUST BOUNDARIES (what this module cannot re-confirm; do not widen them):
 * ``IssueSummary.user_input_echo`` is copied unchecked. TODO(Step 13): the agent must set it from
   the ACTUAL user input (``issues.to_issue_summary``), never from model output.
 * Binding assessment and good-law STATUS are validated enums taken from the draft (the verifier
-  has no ``Issue`` to recompute them); the explanation is regenerated from them.
+  has no ``Issue`` to recompute them); the explanation is regenerated from them. ONE binding check
+  IS enforced here (Step 18b, audit H5, defense in depth): unless ``VerificationEvidence.forum_confirmed``
+  (set by the agent from the ``Issue``'s forum provenance, never from the draft) says the user
+  selected their court, EVERY ranked case's assessment is normalized to UNDETERMINED /
+  ``FORUM_NOT_CONFIRMED`` with no conditions (recorded as CORRECTED when it changed). There is no
+  exception, not even for a SCOTUS federal-question decision (see ``analysis.binding``).
 
 A "citation" in the summary counts distinct case REFERENCES examined (by cluster id or by
 reporter citation); ``quotes_verified`` counts source spans that re-verified (passages, statute
@@ -58,6 +63,9 @@ from casescout.analysis.quotes import MAX_QUOTE_CHARS, verify_span
 from casescout.domain import (
     CURRENT_STATUTE_PARSER,
     NOTICE_TEMPLATES,
+    BasisCode,
+    BindingAssessment,
+    BindingStatus,
     Case,
     Chunk,
     CitationKey,
@@ -141,6 +149,9 @@ class VerificationEvidence(DomainModel):
     opinions: dict[int, Opinion | None] = {}
     citations: dict[CitationKey, CitationResolution] = {}
     lookup_ran: bool = False
+    # Did the USER select their court? Set by the agent from ``Issue.forum_provenance``, never from
+    # the draft. Fails closed (False): without it no forum-dependent binding status survives.
+    forum_confirmed: bool = False
 
 
 # -- what comes out -----------------------------------------------------------------------------
@@ -187,6 +198,7 @@ class Reason(StrEnum):
     STATUTE_SOURCE_UNVERIFIED = "STATUTE_SOURCE_UNVERIFIED"
     STATUTE_UNPARSEABLE = "STATUTE_UNPARSEABLE"
     STANCE_LIST_MISMATCH = "STANCE_LIST_MISMATCH"  # stance disagrees with the list holding it
+    FORUM_NOT_CONFIRMED = "FORUM_NOT_CONFIRMED"  # a binding status with no user-selected forum
     DUPLICATE = "DUPLICATE"
 
 
@@ -328,6 +340,8 @@ class _Run:
                 event=True,
             )
 
+        checked = self.binding_gate(checked, stored)
+
         if checked.stance is Stance.NEUTRAL:  # neither list may hold a case with no side (M4)
             self.demote(stored, Reason.STANCE_LIST_MISMATCH, event=False)
             return None
@@ -353,6 +367,27 @@ class _Run:
                 "explanation": explain(checked.stance, checked.binding, good_law.status),
             }
         )
+
+    def binding_gate(self, rc: RankedCase, stored: Case) -> RankedCase:
+        """Forum provenance backstop (Step 18b, audit H5), fail closed with NO exception: with no
+        user-selected forum the WHOLE assessment becomes UNDETERMINED / FORUM_NOT_CONFIRMED with no
+        conditions, whatever status, basis or conditions the draft carried and whatever court the
+        draft said the case was from. Reports against the STORED case (the one that is serialized).
+        """
+        if self.evidence.forum_confirmed:
+            return rc
+        canonical = BindingAssessment(
+            status=BindingStatus.UNDETERMINED, basis=BasisCode.FORUM_NOT_CONFIRMED, conditions=[]
+        )
+        if rc.binding == canonical:
+            return rc
+        self.record(
+            ItemKind.CASE,
+            Action.CORRECTED,
+            Reason.FORUM_NOT_CONFIRMED,
+            cluster_id=stored.cluster_id,
+        )
+        return rc.model_copy(update={"binding": canonical})
 
     def rank_lists(
         self, supporting: list[RankedCase], opposing: list[RankedCase], kept: set[int]
