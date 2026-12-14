@@ -1,7 +1,9 @@
 """Request-scoped logging (ARCHITECTURE §10.2).
 
 * ``request_id`` lives in a contextvar (it propagates into the worker thread that runs the agent).
-* User text is NEVER logged: only ``describe_text`` (length + a short SHA-256 prefix).
+* User text is NEVER logged: only ``describe_text`` (length + a short SHA-256 prefix) for the long
+  situation, and ``describe_label`` (LENGTH ONLY) for the short ``side``: an unkeyed hash of a short,
+  guessable value ("plaintiff") is reversible by a dictionary and links requests, so it is not logged.
 * The JSON formatter drops exception tracebacks (they can quote model output or upstream URLs) and
   prints only the fields a call site passes explicitly, so secrets cannot ride along.
 """
@@ -25,6 +27,11 @@ _HANDLER_MARK = "_casescout_api_handler"
 def describe_text(text: str) -> dict[str, Any]:
     """What may be logged about user text: its length and a 12-hex-digit SHA-256 prefix."""
     return {"len": len(text), "sha256": hashlib.sha256(text.encode()).hexdigest()[:12]}
+
+
+def describe_label(text: str) -> dict[str, Any]:
+    """What may be logged about a SHORT free-text field (``side``): its length, nothing else."""
+    return {"len": len(text)}
 
 
 class JsonFormatter(logging.Formatter):

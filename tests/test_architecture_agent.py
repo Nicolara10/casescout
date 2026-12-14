@@ -68,7 +68,21 @@ def test_remote_gate_setting_is_read_only_in_the_composition_root():
             for n in ast.walk(tree)
         ):
             readers.append(str(path.relative_to(SRC)))
-    assert readers == ["casescout/composition.py"]
+    # ``config.py`` DEFINES the setting and cross-validates it (``check_local_only``, which refuses
+    # the contradictory local-only combination); nothing else may read it.
+    assert readers == ["casescout/composition.py", "casescout/config.py"]
+
+
+def test_local_only_setting_is_read_only_in_config_and_the_composition_root():
+    """Same discipline as the remote gate: the query-time source switch has ONE reader."""
+    readers = []
+    for path in sorted((SRC / "casescout").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        if any(
+            isinstance(n, ast.Attribute) and n.attr == "local_only_sources" for n in ast.walk(tree)
+        ):
+            readers.append(str(path.relative_to(SRC)))
+    assert readers == ["casescout/composition.py", "casescout/config.py"]
 
 
 def test_no_heavy_ml_imports_at_top_level_in_agent():

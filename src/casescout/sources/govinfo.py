@@ -47,6 +47,7 @@ from casescout.sources.errors import (
     BudgetExhausted,
     DisallowedRequest,
     DiscoveryInconclusive,
+    EgressDisabled,
     InvalidApiKeyError,
     MissingApiKeyError,
     NotFound,
@@ -134,6 +135,56 @@ _RAW_TEXT_ELEMENTS = {  # "</name" followed by an HTML end-tag delimiter (the ca
 _STRICT_END_TAG_TAIL = re.compile(r"[\t\n\f\r ]*>")
 _LONG_CHARREF = re.compile(r"&#[xX]?[0-9A-Fa-f]{17,}")  # a valid code point needs <= 7 digits
 MAX_SECTION_TOKEN = 32
+# Parser provenance (Step 18a, audit H4). Bump when the acceptance rules change; it travels on
+# ``UscSection.parser`` -> ``FederalStatute.parser`` and the verifier requires the current value.
+# (Kept equal to ``casescout.domain.CURRENT_STATUTE_PARSER`` by a test: ``sources`` may not import
+# ``domain``.)
+USC_PARSER = "govinfo-usc-html-v3"
+# Elements whose contents a browser never renders as page text. Statute text (or a field marker)
+# inside one is inert content a human reader would not see, so a document that has any inside a
+# tracked field is rejected whole. Real govinfo U.S. Code HTML contains none.
+INERT_ELEMENTS = frozenset({"template", "noscript"})
+_VOID_ELEMENTS = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param"}
+    | {"source", "track", "wbr"}
+)
+_ATTRIBUTE = re.compile(r"""([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?""", re.ASCII)
+_HIDING_STYLE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+# Common utility class names that hide content from sighted readers (Bootstrap, USWDS, WordPress,
+# generic). Defense in depth only: a stylesheet is never parsed, and the real U.S. Code HTML uses
+# none of these. A class-hidden element overlapping a tracked field rejects the document.
+HIDDEN_CLASS_NAMES = frozenset(
+    {
+        "hidden",
+        "hide",
+        "invisible",
+        "d-none",
+        "display-none",
+        "sr-only",
+        "sr-only-focusable",
+        "screen-reader-only",
+        "screen-reader-text",
+        "screenreader",
+        "visually-hidden",
+        "visuallyhidden",
+        "usa-sr-only",
+        "offscreen",
+        "off-screen",
+        "is-hidden",
+        "u-hidden",
+        "u-sr-only",
+        "govuk-visually-hidden",
+        "assistive-text",
+    }
+)
+# A STANDALONE disposition at the head of a catchline: the word, then the end of the heading or a
+# sentence/clause break ("Repealed." / "Omitted" / "Repealed, Pub. L. ..." / "Repealed]"), or the
+# word followed directly by legislative history ("Repealed Pub. L. 98-473", "Omitted Act ..."). A
+# catchline that merely STARTS with the word and goes on with substance ("Repealed rights of
+# action", "Omitted persons") is a real section title and does not match.
+_STANDALONE_DISPOSITION = re.compile(
+    r"(?:repealed|omitted)(?:\s*$|\s*[.;:,\[\](]|\s+(?:pub\b|act\b|\d))", re.IGNORECASE
+)
 _DASHES = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-"})
 
 
@@ -299,7 +350,63 @@ def scan_document(markup: str) -> _Document:
             if start < previous_end:
                 raise SourceError(f"govinfo document has an overlapping or misordered {name} field")
             previous_end = end
+    inert = _inert_ranges(markup)
+    for name, (first, last) in fields.items():
+        if any(start < last and first < end for start, end in inert):
+            raise SourceError(f"govinfo document has inert or hidden content in its {name} field")
     return _Document(docs[0][0], docs[0][1], fields, heads[0])
+
+
+def _is_hidden(tag_source: str) -> bool:
+    """Whether an opening tag marks its element as not shown: ``hidden``, ``aria-hidden="true"``,
+    an inline ``display:none`` / ``visibility:hidden``, or a well-known hiding utility class
+    (``HIDDEN_CLASS_NAMES``; we cannot judge arbitrary class names without the stylesheet).
+    Attributes are tokenised (quote-aware), so the words inside another attribute's value
+    (``title="hidden"``) are not a match."""
+    for attribute in _ATTRIBUTE.finditer(tag_source):
+        name = attribute[1].translate(_ASCII_LOWER)
+        value = (attribute[2] or "").strip("\"'")
+        if name == "hidden" or (name == "aria-hidden" and value.strip().lower() == "true"):
+            return True
+        if name == "class" and HIDDEN_CLASS_NAMES & set(value.translate(_ASCII_LOWER).split()):
+            return True
+        if name == "style" and _HIDING_STYLE.search(value):
+            return True
+    return False
+
+
+def _inert_ranges(markup: str) -> list[tuple[int, int]]:
+    """Source ranges ``(start, end)`` of every inert (``template``, ``noscript``) or hidden element.
+
+    One forward pass with an open-element stack. A closing tag closes the nearest open element of
+    that name (and anything left open above it, as HTML would), a closing tag with no open match is
+    ignored, and an element still open at the end runs to the end of the document: fail closed.
+    Each pop is paid for by its push, so the pass is linear."""
+    ranges: list[tuple[int, int]] = []
+    stack: list[tuple[str, bool, int]] = []
+    open_names: dict[str, int] = {}
+    for kind, start, end, extra in _walk(markup):
+        if kind != "tag":
+            continue
+        name, closing = extra
+        if closing:
+            if not open_names.get(name):
+                continue
+            while stack:
+                top_name, flagged, opened = stack.pop()
+                open_names[top_name] -= 1
+                if flagged:
+                    ranges.append((opened, end))
+                if top_name == name:
+                    break
+            continue
+        if name in _VOID_ELEMENTS:
+            continue
+        flagged = name in INERT_ELEMENTS or _is_hidden(markup[start + 1 + len(name) : end])
+        stack.append((name, flagged, start))
+        open_names[name] = open_names.get(name, 0) + 1
+    ranges.extend((opened, len(markup)) for _name, flagged, opened in stack if flagged)
+    return ranges
 
 
 def _normalize_section(value: str) -> str:
@@ -403,7 +510,7 @@ def parse_usc_section(
         return html_to_text(markup[span[0] : span[1]]) if span else None
 
     heading = (text_of(doc.head_field) or "").replace("\n", " ")
-    number, _ = _split_heading(heading)
+    number, catchline = _split_heading(heading)
     if _normalize_section(number) != _normalize_section(section):
         raise SourceError("govinfo document heading is for a different section")
     text = text_of("statute") or ""
@@ -412,6 +519,14 @@ def parse_usc_section(
     disposition = HEAD_DISPOSITIONS.get(doc.head_field)
     if not text and disposition is None:
         raise SourceError("govinfo document has no statutory text")
+    # Contradictory documents (audit H4): a section published as repealed/omitted has NO body, so
+    # a body beside such a heading is not statute text we can vouch for. Two shapes: a specialised
+    # repealed/omitted head field with a statute body, and an ordinary head whose catchline is a
+    # STANDALONE disposition (bracketed or not: "[§1. Repealed. Pub. L. ...]", "§1. Omitted") with a
+    # body. A catchline that merely starts with the word ("Repealed rights of action") is a real
+    # title and is never judged by its first word (see HEAD_DISPOSITIONS).
+    if text and (disposition is not None or _STANDALONE_DISPOSITION.match(catchline)):
+        raise SourceError("govinfo document has a repealed or omitted heading with statutory text")
     try:
         return UscSection(
             title=title,
@@ -426,6 +541,7 @@ def parse_usc_section(
             last_modified=_last_modified(response),
             source_url=source_url,
             retrieved_at=_cached_at(response),
+            parser=USC_PARSER,
         )
     except ValidationError:
         raise SourceError("unexpected govinfo document shape") from None
@@ -567,8 +683,8 @@ class GovinfoClient:
                 max_bytes=self._max_bytes,
                 parse=parse,
             )
-        except (BudgetExhausted, DisallowedRequest):
-            raise  # throttling and refused requests are never papered over by the fallback
+        except (BudgetExhausted, DisallowedRequest, EgressDisabled):
+            raise  # throttling, refused and local-only requests are never papered over by the fallback
         except SourceError as exc:
             # Only the link endpoint itself saying 400 means "no such section". A 400 on the
             # content hop after a good 302 is a broken response, so it goes to the fallback.

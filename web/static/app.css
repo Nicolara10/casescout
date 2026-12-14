@@ -329,6 +329,11 @@ a.cl-link {
   white-space: pre-wrap;
 }
 
+.statute .statute-currency {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .smallprint {
   margin: 1.5rem 0;
   color: var(--muted);

@@ -18,15 +18,15 @@
   <main>
     <noscript><p class="banner banner-error">This page needs JavaScript to run a search.</p></noscript>
 
-    <form id="research-form" class="panel" autocomplete="off">
+    <form id="research-form" class="panel" method="post" autocomplete="off">
       <label for="situation">Describe the situation</label>
-      <textarea id="situation" name="situation" rows="7" maxlength="4000" required></textarea>
-      <p class="hint"><span id="situation-count">0</span> / 4000 characters. Do not include names or other identifying details.</p>
+      <textarea id="situation" rows="7" maxlength="4000" required></textarea>
+      <p class="hint"><span id="situation-count">0</span> / 4000 characters. Do not include names or other identifying details. Your description is sent to the model provider this deployment is configured to use.</p>
 
       <label for="side">Which side are you on? (your client's position)</label>
-      <input id="side" name="side" type="text" maxlength="200" placeholder="e.g. plaintiff, defendant, appellant">
+      <input id="side" type="text" maxlength="200" placeholder="e.g. plaintiff, defendant, appellant">
 
-      <button id="submit" type="submit">Research</button>
+      <button id="submit" type="submit" disabled>Research</button>
     </form>
 
     <div id="status" class="banner" role="status" aria-live="polite" hidden></div>

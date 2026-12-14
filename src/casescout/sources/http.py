@@ -69,7 +69,13 @@ from casescout.sources.budget import (
     WaitDeadline,
 )
 from casescout.sources.cache import HttpCache
-from casescout.sources.errors import BudgetExhausted, DisallowedRequest, NotFound, SourceError
+from casescout.sources.errors import (
+    BudgetExhausted,
+    DisallowedRequest,
+    EgressDisabled,
+    NotFound,
+    SourceError,
+)
 
 logger = logging.getLogger("casescout.sources.http")
 
@@ -274,7 +280,23 @@ def parse_wait_seconds(
     return None, None
 
 
+class DenyAllTransport(httpx.BaseTransport):
+    """Belt and braces for a cache-only gateway: the transport under it cannot send either, so a
+    code path that somehow bypassed the gateway's own check still reaches no network."""
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        raise EgressDisabled(
+            f"outbound requests are disabled (local-only sources): {request.method} {request.url.host}"
+        )
+
+
 class HttpGateway:
+    """``network_enabled=False`` makes a CACHE-ONLY gateway (local-only sources, ARCHITECTURE §1 H7
+    claim S): the allowlist and the cache work exactly as usual, but a request the cache cannot
+    answer raises ``EgressDisabled`` BEFORE any credential, budget or I/O, and the transport is
+    deny-all (any ``transport=`` argument is ignored). Query-time clients are built this way when
+    ``Settings.local_only_sources`` is on; the operator-driven ingest clients never are."""
+
     def __init__(
         self,
         *,
@@ -282,6 +304,7 @@ class HttpGateway:
         cache: HttpCache | None = None,
         priority: Priority | str = Priority.QUERY,
         transport: httpx.BaseTransport | None = None,
+        network_enabled: bool = True,
         max_attempts: int = 4,
         max_redirects: int = 5,
         backoff_initial: float = 1.0,
@@ -305,8 +328,9 @@ class HttpGateway:
         self._backoff = wait_exponential_jitter(initial=backoff_initial, max=backoff_max)
         self._lock = threading.Lock()
         self._flights: dict[str, _Flight] = {}
+        self._network_enabled = network_enabled
         self._client = httpx.Client(
-            transport=AllowlistTransport(transport),
+            transport=AllowlistTransport(transport if network_enabled else DenyAllTransport()),
             follow_redirects=False,
             timeout=httpx.Timeout(timeout, connect=10.0),
             headers={"User-Agent": user_agent, "Accept-Encoding": "identity"},
@@ -317,6 +341,10 @@ class HttpGateway:
     def priority(self) -> Priority:
         """Fixed at construction by the composition root."""
         return self._priority
+
+    @property
+    def network_enabled(self) -> bool:
+        return self._network_enabled
 
     def close(self) -> None:
         self._client.close()
@@ -521,6 +549,11 @@ class HttpGateway:
         current = request
         for hop in range(self._max_redirects + 1):
             target = canonical_target(current)  # every hop, before budget and I/O
+            if not self._network_enabled:  # cache-only: nothing below this line may ever run
+                raise EgressDisabled(
+                    f"outbound requests are disabled (local-only sources): "
+                    f"{target.method} {target.host}{target.path}"
+                )
             if credential is not None and target.origin == credential.origin:
                 value = credential.value.get_secret_value()
                 if not _HEADER_VALUE.fullmatch(value):  # never reaches the wire, never echoed

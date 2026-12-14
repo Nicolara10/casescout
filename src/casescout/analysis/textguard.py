@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+from casescout.domain.loglock import silence_eyecite_logs
+
 # Anti-DoS cap on the text parsed (same as ``graph.extract``); the rest is flagged UNSCANNED.
 MAX_TEXT_CHARS: Final = 1_000_000
 WINDOW_CHARS: Final = 20_000
@@ -218,6 +220,8 @@ def _flag(kind: FlagKind, text: str, start: int, end: int) -> TextFlag:
 def _citation_flags(text: str) -> list[TextFlag]:
     from eyecite import get_citations  # lazy: eyecite loads its reporter database on import
     from eyecite.models import FullCaseCitation, ShortCaseCitation
+
+    silence_eyecite_logs()  # it would log matched (model-written) text at WARNING
 
     spans: set[tuple[int, int]] = set()
     for offset, window in _windows(text):

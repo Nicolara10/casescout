@@ -114,7 +114,7 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
     echo, a closed enum/vocab value, a typed timestamp or a fixed constant (empty = all accounted).
     """
     import re
-    from datetime import datetime
+    from datetime import date, datetime
 
     from casescout.domain import (
         GOOD_LAW_CAUTION,
@@ -127,6 +127,7 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
         GoodLawStatus,
         LawType,
         PrecedentialStatus,
+        StatuteParser,
         UserSide,
         cluster_url,
         get_vocab,
@@ -178,6 +179,10 @@ def provenance_violations(dump: dict, world, situation: str) -> list[str]:
             ok = text == situation
         elif leaf in ("corpus_as_of", "retrieved_at", "fetched_at"):
             ok = iso(text)
+        elif tokens[0] == "statutes" and leaf == "current_through":
+            ok = date.fromisoformat(text).isoformat() == text  # a typed date (govinfo's marker)
+        elif tokens[0] == "statutes" and leaf == "parser":
+            ok = text in {p.value for p in StatuteParser}  # a closed provenance enum
         elif tokens[0] == "statutes":
             # the values themselves are compared with the govinfo fake by the caller
             ok = leaf in {"kind", "heading", "text", "section", "source_url", "citation_text"}

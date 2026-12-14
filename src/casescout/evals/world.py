@@ -356,6 +356,10 @@ def eval_settings(workdir: Path, *, remote: bool, **extra: Any) -> Settings:
         llm_provider="fake",
         courtlistener_api_token=SYNTHETIC_TOKEN,
         govinfo_api_key=SYNTHETIC_TOKEN,
+        # The offline harness RECORDS outbound source traffic (recorded transports) to assert what
+        # each scenario sends, so it runs with live sources; the local-only guarantee has its own
+        # test (tests/test_source_egress.py).
+        local_only_sources=False,
         remote_search_enabled=remote,
         inbound_expansion_enabled=False,
         cl_per_minute=1000,

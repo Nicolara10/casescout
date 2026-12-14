@@ -5,20 +5,34 @@ for the LLM layer and the agent; ``llm``, ``analysis`` and ``agent`` never impor
 ``Settings.remote_search_enabled`` is read HERE and nowhere else. When it is false (the default),
 the retriever AND the ``GoodLawChecker`` are built with ``remote=None``, so no query-time
 ``/search/`` request can be made by anything downstream, and the agent has no way to attach one.
+
+Two egress claims, kept apart (ARCHITECTURE §1 H7):
+
+* S (SOURCES, strong, enforced here): with ``Settings.local_only_sources`` (default ON) ANSWERING a
+  question makes no request to CourtListener, govinfo or any other case-law or statute source.
+  The query-time clients are built cache-only (their network layer refuses to send), the agent gets
+  no lookup, fetcher, inbound or remote search, and statutes come from the local store. A
+  conflicting ``remote_search_enabled`` / ``inbound_expansion_enabled`` is a startup ``ValueError``.
+  INGEST (``python -m casescout.ingest`` and its ``statutes`` step) still uses the network: it is
+  operator-driven and corpus-derived, and builds its own network-enabled clients.
+* M (MODEL, disclosed): the description IS sent to the configured model provider. This module
+  turns the provider SDK's own logging and tracing off (``AnthropicProvider``) but cannot, and does
+  not claim to, keep the text off the provider.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date
 from typing import TYPE_CHECKING
 
 from casescout.agent import BudgetLimits, ResearchAgent
 from casescout.agent.agent import MAX_TREATMENT_OPINIONS
+from casescout.agent.statutes import StoredStatuteSource
 from casescout.analysis.issues import IssueExtractor
-from casescout.config import Settings
+from casescout.config import Settings, check_local_only
 from casescout.domain import TermId, get_courts
 from casescout.graph import (
     CitationGraph,
@@ -50,6 +64,7 @@ def build_llm_provider(settings: Settings, *, max_retries: int = 1) -> LLMProvid
     so a hung call cannot outlive the request's wall-clock budget by minutes."""
     name = settings.llm_provider.strip().lower()
     if name == "anthropic":
+        _lock_down_model_sdk()
         return AnthropicProvider(
             settings.anthropic_api_key,
             settings.llm_model,
@@ -60,6 +75,28 @@ def build_llm_provider(settings: Settings, *, max_retries: int = 1) -> LLMProvid
     if name == "fake":
         return FakeProvider(max_retries=max_retries)
     raise ValueError(f"unsupported CASESCOUT_LLM_PROVIDER: {settings.llm_provider!r}")
+
+
+_SDK_DIAGNOSTIC_ENV = ("ANTHROPIC_LOG", "ANTHROPIC_OPEN_TELEMETRY")
+
+
+def _lock_down_model_sdk() -> None:
+    """Claim M (ARCHITECTURE §1 H7): the model provider receives the description, but this app
+    does not let the SDK also log or trace it. The provider turns tracing off and silences the SDK
+    and HTTP loggers when it builds the client; this says so, once, if an operator tried to turn
+    them on through the environment (names only, never values)."""
+    from casescout.llm.anthropic_provider import silence_sdk_logging
+
+    silence_sdk_logging()
+    set_vars = sorted(
+        name for name in os.environ if name.startswith(_SDK_DIAGNOSTIC_ENV) and os.environ[name]
+    )
+    if set_vars:
+        log.warning(
+            "model SDK logging/tracing variables are set (%s) and are overridden: prompts and "
+            "responses are never logged or traced by this app",
+            ", ".join(set_vars),
+        )
 
 
 def build_issue_extractor(
@@ -88,17 +125,28 @@ def budget_limits(settings: Settings) -> BudgetLimits:
 
 class CourtListenerRemoteSearch:
     """``RemoteSearch`` over the CourtListener client. The query is rendered from curated
-    vocabulary ids only (``RemoteQuery.from_terms``); free text cannot be expressed (H7)."""
+    vocabulary ids only (``RemoteQuery.from_terms``); free text cannot be expressed (H7).
+
+    NOTHING model-derived travels except those vocabulary ids (Step 18a, audit H1). ``filters``
+    come from the planner's reading of the situation: its ``date_range`` can echo a confidential
+    date and its court set is a model-shaped subset, so BOTH stay a LOCAL post-filter (the
+    retriever re-checks every remote hit against ``filters``) and neither is sent. The request
+    carries only the static, public in-scope court allowlist and no date bounds; the ca5 cutoff is
+    likewise enforced locally (``SearchFilters.violation``).
+
+    Accepted residue, disclosed (ARCHITECTURE §6.2): only when remote search is explicitly enabled,
+    the SET of vocabulary phrases still reflects the model's issue reading, and which public
+    follow-up IDs the negative-treatment and inbound lookups ask about depends on the local
+    filters. Those are public CourtListener IDs and curated phrases, never matter text."""
 
     def __init__(self, client: CourtListenerClient) -> None:
         self._client = client
 
     def search(self, terms: Sequence[TermId], filters: SearchFilters) -> list[RemoteHit]:
-        query = RemoteQuery.from_terms(
-            list(terms),
-            courts=sorted(filters.court_ids),
-            date_range=(_to_date(filters.date_from), _to_date(filters.date_to)),
-        )
+        del filters  # deliberately unused: see the class docstring
+        # Canonical term order: which terms the model picked, and in what order, must not show up
+        # in the outbound query (the SET of vocabulary phrases still does; that is the H7 residue).
+        query = RemoteQuery.from_terms(sorted(set(terms)), courts=sorted(get_courts()))
         hits: list[RemoteHit] = []
         for hit in self._client.search(query, max_pages=1):
             first = hit.opinions[0] if hit.opinions else None
@@ -131,12 +179,6 @@ class CourtListenerNegativeTreatment:
                     out.append(NegTreatmentHit(None, hit.cluster_id))  # never drop a hit
                 out.extend(NegTreatmentHit(o.id, hit.cluster_id) for o in hit.opinions)
         return out
-
-
-def _to_date(value: int | None) -> date | None:
-    if value is None:
-        return None
-    return date(value // 10000, value // 100 % 100, value % 100)
 
 
 # -- the agent -----------------------------------------------------------------------------------
@@ -176,14 +218,24 @@ def build_research_agent(
     A ``court_resolver`` tells the fetch-and-store of a lookup-confirmed case which court decided
     it. Without one the agent gets no fetcher and skips Citation Lookup entirely (see
     ``ingest.fetch``; the real resolver needs a dockets route, deferred to Step 14)."""
+    check_local_only(settings)  # refuse to start on a contradictory configuration (loud)
+    local_only = settings.local_only_sources
     provider = provider or build_llm_provider(settings, max_retries=0)
-    embedder = embedder or build_embedder(settings)
+    # SERVING process: the embedding model must already be on disk; Hugging Face is never contacted.
+    embedder = embedder or build_embedder(settings, offline=True)
     vectors = vectors or build_vector_store(settings, embedder)
     store = store or MetadataStore(settings.metadata_db_file)
-    cl = courtlistener or build_courtlistener_client(settings, priority=Priority.QUERY)
-    gov = govinfo or build_govinfo_client(settings, priority=Priority.QUERY)
+    # QUERY-TIME clients: in local-only mode they are built CACHE-ONLY (network layer refuses).
+    # (The ingest CLIs build their own network-enabled clients; they never come through here.)
+    cl = courtlistener or build_courtlistener_client(
+        settings, priority=Priority.QUERY, network_enabled=not local_only
+    )
+    gov = govinfo or build_govinfo_client(
+        settings, priority=Priority.QUERY, network_enabled=not local_only
+    )
 
     # The H7 gate: read here, once. Off => remote=None for EVERY query-time /search/ consumer.
+    # (Local-only mode implies off: ``check_local_only`` refused the contradictory combination.)
     remote_search: RemoteSearch | None = None
     neg_search: NegativeTreatmentSearch | None = None
     if settings.remote_search_enabled:
@@ -216,13 +268,15 @@ def build_research_agent(
         graph=CitationGraph.from_store(store),
         good_law=GoodLawChecker(store, neg_search),
         store=store,
-        lookup=cl,
+        # Local-only: no Citation Lookup, no fetch-and-store, no inbound enrichment, statutes from
+        # the local store (``ingest statutes`` filled it). Otherwise (live sources, operator opt-in):
+        lookup=None if local_only else cl,
         # No court resolver => a lookup-confirmed case could never be stored, so the whole
         # lookup+fetch path is skipped: it would only spend the Citation Lookup and CourtListener
         # budgets (the 25/day query reserve) for nothing.
-        fetcher=_Fetcher() if resolver is not None else None,
-        statutes=gov,
-        inbound=cl if settings.inbound_expansion_enabled else None,
+        fetcher=_Fetcher() if (resolver is not None and not local_only) else None,
+        statutes=StoredStatuteSource(store) if local_only else gov,
+        inbound=cl if (settings.inbound_expansion_enabled and not local_only) else None,
         model=settings.llm_model,
         id_factory=id_factory,
         remote_enabled=settings.remote_search_enabled,

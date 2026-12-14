@@ -286,3 +286,43 @@ def test_the_check_notices_a_dropped_scheme_check(tmp_path):
 
 def test_the_clean_script_passes_the_same_comparison(tmp_path):
     assert link_hrefs(tmp_path, STATIC_DIR / "app.js") == CLEAN_HREFS
+
+
+# -- statute currency (Step 18a) ---------------------------------------------------------------------
+
+
+def currency_response(*statutes):
+    return {**malicious_response(), "statutes": list(statutes)}
+
+
+def test_the_statute_block_shows_the_edition_and_current_through_date(tmp_path):
+    good = {
+        **statute("1983", "https://www.govinfo.gov/content/pkg/USCODE-1983/html"),
+        "heading": "Civil action",
+        "text": "body",
+        "edition_year": 2024,
+        "current_through": "2025-01-03",
+    }
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": currency_response(good)}])
+    assert "Edition 2024; current through 2025-01-03." in out["states"][0]["done"]["resultsText"]
+
+
+def test_unknown_currency_is_said_not_implied(tmp_path):
+    base = statute("1983", "https://www.govinfo.gov/content/pkg/USCODE-1983/html")
+    bare = {**base, "heading": "h", "text": "t"}  # no edition, no current_through
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": currency_response(bare)}])
+    text = out["states"][0]["done"]["resultsText"]
+    assert "Edition unknown; currency unknown. Confirm the current text." in text
+
+
+@pytest.mark.parametrize(
+    "hostile", [EVIL, "2025-01-03<script>", "2025-1-3", 20250103, None, {"x": 1}, ["2025-01-03"]]
+)
+def test_a_hostile_or_malformed_currency_value_is_never_displayed(tmp_path, hostile):
+    base = statute("1983", "https://www.govinfo.gov/content/pkg/USCODE-1983/html")
+    odd = {**base, "heading": "h", "text": "t", "edition_year": hostile, "current_through": hostile}
+    out = drive(tmp_path, [{"ok": True, "status": 200, "body": currency_response(odd)}])
+    done = out["states"][0]["done"]
+    assert "currency unknown. Confirm the current text." in done["resultsText"]
+    assert "current through" not in done["resultsText"]  # the malformed date was not shown
+    assert out["sinks"] == []  # still text sinks only

@@ -46,7 +46,14 @@ from casescout.domain.results import (
     VerificationSummary,
 )
 from casescout.domain.spans import SourceSpan, Span
-from casescout.domain.statutes import CitedStatuteRef, FederalStatute, Statute, revalidate_statute
+from casescout.domain.statutes import (
+    CURRENT_STATUTE_PARSER,
+    CitedStatuteRef,
+    FederalStatute,
+    Statute,
+    StatuteParser,
+    revalidate_statute,
+)
 from casescout.domain.templates import NOTICE_TEMPLATES, is_template_text
 from casescout.domain.vocab import TermId, VocabTerm, get_vocab, load_vocab
 
@@ -64,6 +71,7 @@ __all__ = [
     "Citation",
     "CitationKey",
     "CitationStatus",
+    "CURRENT_STATUTE_PARSER",
     "CitedStatuteRef",
     "ConditionCode",
     "CourtEntry",
@@ -99,6 +107,7 @@ __all__ = [
     "Stance",
     "StanceResult",
     "Statute",
+    "StatuteParser",
     "TemplateText",
     "TermId",
     "UsageSummary",

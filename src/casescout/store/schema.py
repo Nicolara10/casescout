@@ -161,7 +161,17 @@ CREATE TABLE ingest_queue (
 CREATE INDEX idx_ingest_queue_status ON ingest_queue(status, enqueued_at);
 """
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _V1),)
+# Step 18a: the offline statute preload (``python -m casescout.ingest statutes``) stores govinfo
+# text for local-only query-time resolution, so each row now carries its currency and provenance.
+# ``edition_year`` already exists; ``current_through`` is govinfo's own "current to" date and
+# ``parser`` names the validated parser that accepted the text (a row from an older parser is not
+# trusted at query time and is re-fetched by the next preload).
+_V2 = """
+ALTER TABLE statutes ADD COLUMN current_through TEXT;
+ALTER TABLE statutes ADD COLUMN parser TEXT;
+"""
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, _V1), (2, _V2))
 
 LATEST_VERSION: int = MIGRATIONS[-1][0]
 

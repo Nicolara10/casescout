@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from casescout.domain import Opinion
+from casescout.domain.loglock import silence_eyecite_logs
 from casescout.store import MetadataStore
 
 # Anti-DoS cap on the text handed to the parser (a real opinion is well under 1M characters).
@@ -46,6 +47,8 @@ def extract_citation_groups(text: str) -> list[frozenset[CitationTuple]]:
     this string resolves" from "some citation in it does"."""
     from eyecite import get_citations  # lazy: eyecite loads its reporter database on import
     from eyecite.models import FullCaseCitation
+
+    silence_eyecite_logs()  # it would log matched (possibly model-written) text at WARNING
 
     groups: list[frozenset[CitationTuple]] = []
     for window in _windows(text[:MAX_TEXT_CHARS]):
@@ -101,6 +104,8 @@ def citation_cover(text: str) -> CitationCover:
     never fully consumed (a citation field is short; a long one is not a citation)."""
     from eyecite import get_citations  # lazy: eyecite loads its reporter database on import
     from eyecite.models import FullCaseCitation
+
+    silence_eyecite_logs()  # it would log matched (possibly model-written) text at WARNING
 
     if not text.strip() or len(text) > WINDOW_CHARS:
         return CitationCover([], False)

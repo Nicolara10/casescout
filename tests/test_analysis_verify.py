@@ -25,6 +25,7 @@ from casescout.analysis.verify import (
     decide,
 )
 from casescout.domain import (
+    CURRENT_STATUTE_PARSER,
     DISCLAIMER,
     GOOD_LAW_CAUTION,
     NOTICE_TEMPLATES,
@@ -505,6 +506,7 @@ def test_verified_draft_dump_is_built_only_from_provenance_typed_text():
         text="Every person who, under color of any statute...",
         source_url="https://www.govinfo.gov/link/uscode/42/1983",
         retrieved_at=NOW,
+        parser=CURRENT_STATUTE_PARSER,
     )
     d = draft(supporting=[rc], unclassified=[candidate(cluster_id=2)], statutes=[fed])
     verified, _ = run(d, w.store)
@@ -538,7 +540,14 @@ _ENUM_VALUES = {
     if isinstance(e, type) and issubclass(e, StrEnum)
     for m in e
 }
-_FIXED = {"heuristic-v1", "federal", "cited_ref", GOOD_LAW_CAUTION, DISCLAIMER}
+_FIXED = {
+    "heuristic-v1",
+    "federal",
+    "cited_ref",
+    CURRENT_STATUTE_PARSER.value,  # a closed provenance enum on FederalStatute
+    GOOD_LAW_CAUTION,
+    DISCLAIMER,
+}
 
 
 def _is_structural(s: str) -> bool:
@@ -632,6 +641,7 @@ def federal(**over) -> FederalStatute:
         "text": "Every person who, under color of any statute, subjects any citizen...",
         "source_url": "https://www.govinfo.gov/link/uscode/42/1983",
         "retrieved_at": NOW,
+        "parser": CURRENT_STATUTE_PARSER,
     }
     return FederalStatute(**{**data, **over})
 
@@ -658,6 +668,17 @@ def test_federal_statute_needs_text_and_a_govinfo_url():
         Reason.STATUTE_SOURCE_UNVERIFIED,
         Reason.STATUTE_SOURCE_UNVERIFIED,
     ]
+
+
+def test_federal_statute_without_current_parser_provenance_is_dropped():
+    """Audit H4: a govinfo host plus non-empty text is NOT sufficient. The text must carry the
+    provenance of the CURRENT validated parser (missing, or from an older parser, is dropped)."""
+    w = world()
+    d = draft(statutes=[federal(parser=None), federal(), federal(heading="Other", parser=None)])
+    verified, report = run(d, w.store)
+    assert [s.heading for s in verified.statutes] == [federal().heading]
+    assert [r.reason for r in report.records] == [Reason.STATUTE_SOURCE_UNVERIFIED] * 2
+    assert report.summary.hallucination_events == 2  # recorded as an event, like a bad source
 
 
 def test_cited_statute_refs_federal_and_florida_survive_when_source_verifies():

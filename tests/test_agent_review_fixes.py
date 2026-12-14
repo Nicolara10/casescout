@@ -133,7 +133,15 @@ def test_model_client_gets_a_timeout_and_small_transport_retries(monkeypatch):
         def __init__(self, **kwargs):
             made.update(kwargs)
 
-    monkeypatch.setitem(sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Anthropic))
+    class DefaultHttpxClient:  # the production client's settings are asserted in the egress tests
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    monkeypatch.setitem(
+        sys.modules,
+        "anthropic",
+        types.SimpleNamespace(Anthropic=Anthropic, DefaultHttpxClient=DefaultHttpxClient),
+    )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     provider = build_llm_provider(settings(monkeypatch), max_retries=0)
     assert isinstance(provider, AnthropicProvider)
@@ -155,9 +163,9 @@ def test_timeout_settings_are_bounded(monkeypatch):
         settings(monkeypatch, llm_timeout_seconds=600)
 
 
-def build_runtime(monkeypatch, tmp_path, **kwargs):
+def build_runtime(monkeypatch, tmp_path, *, live_sources=False, **kwargs):
     return build_research_agent(
-        settings(monkeypatch),
+        settings(monkeypatch, **({"local_only_sources": False} if live_sources else {})),
         store=MetadataStore(tmp_path / "m.sqlite3"),
         embedder=HashingEmbedder(),
         vectors=InMemoryVectorStore(),
@@ -180,10 +188,12 @@ def test_the_agents_own_provider_never_retries_internally(monkeypatch, tmp_path)
 
 
 def test_without_a_court_resolver_there_is_no_fetcher(monkeypatch, tmp_path):
-    runtime = build_runtime(monkeypatch, tmp_path)
+    runtime = build_runtime(monkeypatch, tmp_path, live_sources=True)
     assert runtime.agent._fetcher is None
     runtime.close()
-    with_resolver = build_runtime(monkeypatch, tmp_path / "b", court_resolver=lambda c: "ca11")
+    with_resolver = build_runtime(
+        monkeypatch, tmp_path / "b", live_sources=True, court_resolver=lambda c: "ca11"
+    )
     assert with_resolver.agent._fetcher is not None
     with_resolver.close()
 

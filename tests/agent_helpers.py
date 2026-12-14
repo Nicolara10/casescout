@@ -17,6 +17,7 @@ from casescout.graph import CitationGraph, GoodLawChecker, build_local_edges
 from casescout.ingest.attribution import attributable_spans
 from casescout.llm import FakeProvider
 from casescout.retrieval import HybridRetriever
+from casescout.sources.govinfo import USC_PARSER
 from casescout.sources.models import (
     CitationLookupResponse,
     CitationLookupResult,
@@ -168,8 +169,10 @@ def usc(
         heading=f"Section {section}",
         text=text,
         edition_year=2024,
+        current_through=date(2025, 1, 3),
         source_url=f"https://www.govinfo.gov/content/pkg/USCODE-2024-title{title}/html/x.htm",
         retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
+        parser=USC_PARSER,  # what ``parse_usc_section`` stamps on a section it accepted
     )
 
 

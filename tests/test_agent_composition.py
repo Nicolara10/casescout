@@ -13,6 +13,7 @@ from casescout.composition import (
     build_research_agent,
 )
 from casescout.config import Settings
+from casescout.domain import get_courts
 from casescout.ingest.fetch import fetch_and_store_cluster
 from casescout.llm import FakeProvider
 from casescout.retrieval import SearchFilters
@@ -26,6 +27,7 @@ ENV = (
     "CASESCOUT_LLM_PROVIDER",
     "CASESCOUT_MAX_ITERATIONS",
     "CASESCOUT_INBOUND_EXPANSION_ENABLED",
+    "CASESCOUT_LOCAL_ONLY_SOURCES",
 )
 
 
@@ -76,7 +78,11 @@ def test_gate_off_by_default_builds_every_search_consumer_without_remote(monkeyp
 
 
 def test_gate_on_builds_the_adapters(monkeypatch, tmp_path):
-    runtime = build(monkeypatch, tmp_path, settings={"remote_search_enabled": True})
+    runtime = build(
+        monkeypatch,
+        tmp_path,
+        settings={"remote_search_enabled": True, "local_only_sources": False},
+    )
     agent = runtime.agent
     assert isinstance(agent._retriever._remote, CourtListenerRemoteSearch)
     assert isinstance(agent._good_law._remote, CourtListenerNegativeTreatment)
@@ -85,7 +91,11 @@ def test_gate_on_builds_the_adapters(monkeypatch, tmp_path):
 
 
 def test_inbound_expansion_is_opt_in(monkeypatch, tmp_path):
-    runtime = build(monkeypatch, tmp_path, settings={"inbound_expansion_enabled": True})
+    runtime = build(
+        monkeypatch,
+        tmp_path,
+        settings={"inbound_expansion_enabled": True, "local_only_sources": False},
+    )
     assert runtime.agent._inbound is not None
     runtime.close()
 
@@ -111,16 +121,36 @@ def test_settings_map_to_budget_limits(monkeypatch):
 
 
 def test_remote_search_adapter_sends_only_vocabulary_phrases():
+    """The query is vocabulary phrases plus the STATIC public court allowlist: the model-derived
+    court subset and date range (``filters``) stay a local post-filter (Step 18a, audit H1)."""
     hit = SearchHit(cluster_id=5, opinions=[SearchOpinion(id=50, snippet="a snippet")])
     client = FakeClient([hit])
     filters = SearchFilters.of(courts=["ca11"], date_range=(date(2000, 1, 2), date(2010, 3, 4)))
     got = CourtListenerRemoteSearch(client).search(["qualified_immunity"], filters)
     assert [(h.cluster_id, h.opinion_id, h.snippet) for h in got] == [(5, 50, "a snippet")]
     [query] = client.queries
-    assert query.q == '"qualified immunity"' and query.courts == ("ca11",)
-    assert (query.filed_after, query.filed_before) == (date(2000, 1, 2), date(2010, 3, 4))
+    assert query.q == '"qualified immunity"'
+    assert query.courts == tuple(sorted(get_courts()))  # not the model's ("ca11",)
+    assert (query.filed_after, query.filed_before) == (None, None)  # not the model's dates
     with pytest.raises(Exception):  # noqa: B017 - a non-vocabulary term cannot be rendered
         CourtListenerRemoteSearch(client).search(["ZQX-CANARY-7731"], filters)
+
+
+def test_remote_search_term_order_does_not_depend_on_the_models_selection():
+    """FIX 4: the model's ordering (and repeats) of vocabulary terms never shapes the query."""
+    filters = SearchFilters.of(courts=["ca11"])
+    queries = []
+    for terms in (
+        ["qualified_immunity", "excessive_force", "qualified_immunity"],
+        ["excessive_force", "qualified_immunity"],
+        ["qualified_immunity", "excessive_force"],
+    ):
+        client = FakeClient()
+        CourtListenerRemoteSearch(client).search(terms, filters)
+        [query] = client.queries
+        queries.append((query.term_ids, query.q))
+    assert len(set(queries)) == 1
+    assert queries[0][0] == ("excessive_force", "qualified_immunity")  # sorted, de-duplicated
 
 
 def test_negative_treatment_adapter_never_drops_a_hit():

@@ -323,6 +323,24 @@
     return box;
   }
 
+  // Statute currency (Step 18a): the edition and the date it is current through, from the server's
+  // typed fields. Only a plain integer year and a YYYY-MM-DD date are shown; anything else, or an
+  // absent value, is reported as unknown rather than implied to be current.
+  function currencyLine(statute) {
+    var edition =
+      typeof statute.edition_year === "number" && isFinite(statute.edition_year)
+        ? "Edition " + String(Math.floor(statute.edition_year))
+        : "Edition unknown";
+    var through =
+      typeof statute.current_through === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(statute.current_through)
+        ? statute.current_through
+        : "";
+    return through
+      ? edition + "; current through " + through + "."
+      : edition + "; currency unknown. Confirm the current text.";
+  }
+
   function statuteBlock(statute) {
     var box = el("article", "statute");
     if (!isObject(statute)) {
@@ -333,6 +351,7 @@
       if (statute.heading) {
         box.appendChild(el("p", "", statute.heading));
       }
+      box.appendChild(el("p", "statute-currency", currencyLine(statute)));
       if (statute.text) {
         var details = el("details");
         details.appendChild(el("summary", "", "Show text"));
@@ -547,4 +566,9 @@
   document.getElementById("research-form").addEventListener("submit", onSubmit);
   document.getElementById("situation").addEventListener("input", onInput);
   onInput();
+  // The page ships with the button disabled and the controls UNNAMED (no name attributes) inside a
+  // method="post" form, so if this script never runs, a native submit can neither fire nor put the
+  // description in a URL (history, access logs). Submission is enabled only once the handler is
+  // attached.
+  document.getElementById("submit").disabled = false;
 })();

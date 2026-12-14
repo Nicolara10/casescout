@@ -142,3 +142,5 @@ class NoticeCode(StrEnum):
     FETCH_FAILED = "FETCH_FAILED"  # retrieving a confirmed cited case failed
     REPLAN_FAILED = "REPLAN_FAILED"  # a follow-up planning pass failed; earlier results are shown
     STATUTE_UNAVAILABLE = "STATUTE_UNAVAILABLE"  # a statute lookup failed or returned no text
+    # A shown statute's edition is not known to be current (govinfo gave no ``current_through``).
+    STATUTE_CURRENCY_UNKNOWN = "STATUTE_CURRENCY_UNKNOWN"

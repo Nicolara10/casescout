@@ -164,7 +164,8 @@ class BgeEmbedder:
 
     Documents are embedded as-is; queries get the bge retrieval instruction prefix. Output vectors
     are L2-normalized. ``cache_dir`` is where Hugging Face weights are stored (the first use
-    downloads the model: the one documented out-of-band egress, §10.1).
+    downloads the model: the one documented out-of-band egress, §10.1). ``local_files_only=True``
+    (the serving process) forbids it: offline mode, no network.
     """
 
     def __init__(
@@ -173,7 +174,16 @@ class BgeEmbedder:
         *,
         cache_dir: Path | str | None = None,
         batch_size: int = 32,
+        local_files_only: bool = False,
     ) -> None:
+        # ``local_files_only`` (the SERVING process): never contact Hugging Face, not even for a
+        # revision check; a missing local model is an error, not a download. INGEST leaves it off
+        # so the one documented download (§10.1) can happen.
+        if local_files_only:
+            import os
+
+            os.environ["HF_HUB_OFFLINE"] = "1"  # read when huggingface_hub is first imported
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
         try:
             from sentence_transformers import SentenceTransformer  # lazy: [ml] extra only
         except ImportError as exc:  # pragma: no cover - exercised only without the extra
@@ -185,7 +195,9 @@ class BgeEmbedder:
         self.model_name = hf_model_slug(hf_name)
         self._batch_size = batch_size
         self._model = SentenceTransformer(
-            hf_name, cache_folder=str(cache_dir) if cache_dir is not None else None
+            hf_name,
+            cache_folder=str(cache_dir) if cache_dir is not None else None,
+            local_files_only=local_files_only,
         )
         # Renamed in sentence-transformers 5; the old name still works on 3.x/4.x.
         get_dim = getattr(

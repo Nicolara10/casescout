@@ -550,7 +550,7 @@ class ResearchAgent:
                 texts.extend(
                     opinion.text[a.char_start : a.char_end] for a in opinion.attributable_spans
                 )
-        wanted = rank_candidates(issue.statute_hints, texts)
+        wanted = rank_candidates(texts)  # corpus text only: planner hints never pick or order
         todo = [key for key in wanted if key not in state.statute_cache]
         if todo:
             found, failed = resolve(self._statutes, todo)

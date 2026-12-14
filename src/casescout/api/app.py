@@ -45,12 +45,17 @@ from casescout.api.errors import (
     problem_for,
     problem_response,
 )
-from casescout.api.logs import configure_api_logging, describe_text, request_id_var
+from casescout.api.logs import (
+    configure_api_logging,
+    describe_label,
+    describe_text,
+    request_id_var,
+)
 from casescout.api.middleware import BodyTooLarge, HardeningMiddleware
 from casescout.api.models import MAX_BODY_BYTES, ResearchBody
 from casescout.api.static import load_assets
 from casescout.composition import build_compare_engine, build_research_agent
-from casescout.config import Settings
+from casescout.config import Settings, check_local_only
 from casescout.domain import (
     REQUEST_ID_PATTERN,
     CompareResult,
@@ -144,6 +149,7 @@ def build_deps(settings: Settings) -> ApiDeps:
 
 
 def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
+    check_local_only(settings)  # refuse to start on a contradictory source configuration
     configure_api_logging(settings.log_level)
 
     @asynccontextmanager
@@ -165,6 +171,9 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
         telemetry=TELEMETRY_OFF,  # type: ignore[arg-type]
+        # No trailing-slash redirects: Starlette would answer `/research/?q=...` with a 307 whose
+        # `Location` reflects the request's query string (audit web-H1). A wrong path is a 404.
+        redirect_slashes=False,
     )
     app.state.deps = deps
     # Added first = inner: a rejected Host still gets the security headers from the outer one.
@@ -243,7 +252,7 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
             extra={
                 "fields": {
                     "situation": describe_text(body.situation),
-                    "side": describe_text(body.side),
+                    "side": describe_label(body.side),
                 }
             },
         )
@@ -299,7 +308,7 @@ def create_app(settings: Settings, *, deps: ApiDeps | None = None) -> FastAPI:
             extra={
                 "fields": {
                     "situation": describe_text(body.situation),
-                    "side": describe_text(body.side),
+                    "side": describe_label(body.side),
                 }
             },
         )

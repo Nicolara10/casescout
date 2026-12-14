@@ -41,7 +41,7 @@ def _seed_case(store, cluster_id=1, **kwargs):
 
 def test_schema_creates_every_table_and_registers_courts(store):
     assert set(TABLES) <= _tables(store)
-    assert store.schema_version == LATEST_VERSION == 1
+    assert store.schema_version == LATEST_VERSION == len(MIGRATIONS)
     assert {"scotus", "ca11", "ca5", "fla", "fladistctapp", "flnd", "flmd", "flsd"} == set(
         store.court_ids()
     )
@@ -61,21 +61,22 @@ def test_reopening_is_a_no_op(tmp_path):
     with MetadataStore(path) as s:
         s.upsert_case(make_case(1))
     with MetadataStore(path) as s:
-        assert s.schema_version == 1
+        assert s.schema_version == LATEST_VERSION
         assert s.count_cases() == 1
         versions = s._conn.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0]
-        assert versions == 1
+        assert versions == LATEST_VERSION
 
 
 def test_forward_migration_applies_only_new_versions(tmp_path, monkeypatch):
     path = tmp_path / "m.sqlite3"
     with MetadataStore(path) as s:
         s.upsert_case(make_case(1))
-    extra = (2, "ALTER TABLE cases ADD COLUMN note TEXT;")
+    new = LATEST_VERSION + 1
+    extra = (new, "ALTER TABLE cases ADD COLUMN note TEXT;")
     monkeypatch.setattr(metadata_module, "MIGRATIONS", (*MIGRATIONS, extra))
-    monkeypatch.setattr(metadata_module, "LATEST_VERSION", 2)
+    monkeypatch.setattr(metadata_module, "LATEST_VERSION", new)
     with MetadataStore(path) as s:
-        assert s.schema_version == 2
+        assert s.schema_version == new
         cols = [r[1] for r in s._conn.execute("PRAGMA table_info(cases)")]
         assert "note" in cols
         assert s.count_cases() == 1  # data survived
@@ -85,14 +86,17 @@ def test_failed_migration_rolls_back_completely(tmp_path, monkeypatch):
     path = tmp_path / "m.sqlite3"
     with MetadataStore(path):
         pass
-    bad = (2, "CREATE TABLE half_done (x INTEGER);\nSELECT * FROM no_such_table;")
+    bad = (
+        LATEST_VERSION + 1,
+        "CREATE TABLE half_done (x INTEGER);\nSELECT * FROM no_such_table;",
+    )
     monkeypatch.setattr(metadata_module, "MIGRATIONS", (*MIGRATIONS, bad))
-    monkeypatch.setattr(metadata_module, "LATEST_VERSION", 2)
+    monkeypatch.setattr(metadata_module, "LATEST_VERSION", LATEST_VERSION + 1)
     with pytest.raises(sqlite3.OperationalError):
         MetadataStore(path)
     monkeypatch.undo()
     with MetadataStore(path) as s:
-        assert s.schema_version == 1
+        assert s.schema_version == LATEST_VERSION
         assert "half_done" not in _tables(s)
 
 

@@ -73,7 +73,12 @@ const sandbox = {
   },
 };
 sandbox.window = sandbox;
+// The real page ships the submit button disabled (so a native submit cannot fire without the
+// script); the stub starts enabled, so a test can ask for the shipped state.
+if (config.initialSubmitDisabled) doc.getElementById("submit").disabled = true;
 new Function(...Object.keys(sandbox), source)(...Object.values(sandbox));
+
+const afterLoad = { buttonDisabled: doc.getElementById("submit").disabled };
 
 function snapshot() {
   const results = doc.getElementById("results");
@@ -111,5 +116,5 @@ function snapshot() {
   }
   const tags = {};
   created.forEach((n) => { tags[n.tag] = (tags[n.tag] || 0) + 1; });
-  console.log(JSON.stringify({ states, fetched, sinks, tags }));
+  console.log(JSON.stringify({ states, fetched, sinks, tags, afterLoad }));
 })();

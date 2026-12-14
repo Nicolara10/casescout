@@ -56,6 +56,7 @@ from urllib.parse import urlsplit
 
 from casescout.analysis.quotes import MAX_QUOTE_CHARS, verify_span
 from casescout.domain import (
+    CURRENT_STATUTE_PARSER,
     NOTICE_TEMPLATES,
     Case,
     Chunk,
@@ -544,6 +545,14 @@ class _Run:
             # TODO(Step 14): re-read the section from govinfo (evidence) and compare the text.
             if not statute.text.strip():
                 self.record(ItemKind.STATUTE, Action.DROPPED, Reason.STATUTE_NO_TEXT)
+                return None
+            # Parser provenance (Step 18a, audit H4): "govinfo host + non-empty text" is NOT enough.
+            # The text must have come through the CURRENT validated parser (which rejects inert or
+            # hidden markup and a repealed/omitted heading carrying a body).
+            if statute.parser is not CURRENT_STATUTE_PARSER:
+                self.record(
+                    ItemKind.STATUTE, Action.DROPPED, Reason.STATUTE_SOURCE_UNVERIFIED, event=True
+                )
                 return None
             url = urlsplit(statute.source_url)
             if url.scheme != "https" or url.hostname not in _GOVINFO_HOSTS:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -274,6 +275,19 @@ def test_success_path_logs_only_length_and_hash_of_user_text(client, caplog):
     assert fields["situation"]["len"] == len(SITUATION)
     assert len(fields["situation"]["sha256"]) == 12
     assert "PLAINTIFF" not in repr(fields)
+    # FIX 6: the short ``side`` is logged by length ONLY: an unkeyed hash of a guessable value is
+    # reversible by a dictionary and links requests.
+    assert fields["side"] == {"len": len("PLAINTIFF")}
+    side_hash = hashlib.sha256(b"PLAINTIFF").hexdigest()
+    for record in caplog.records:
+        assert side_hash[:12] not in repr(getattr(record, "fields", "")) + record.getMessage()
+
+
+def test_describe_label_is_length_only_and_describe_text_still_fingerprints():
+    from casescout.api.logs import describe_label, describe_text
+
+    assert describe_label("plaintiff") == {"len": 9}
+    assert set(describe_text("a long situation")) == {"len", "sha256"}
 
 
 def test_invalid_input_logs_no_user_text(client, caplog):
@@ -831,3 +845,14 @@ def test_live_api_against_a_real_agent_from_settings():
     assert r.status_code == 200
     body = ResearchResponse.model_validate(r.json())
     assert body.disclaimer == DISCLAIMER
+
+
+def test_no_route_fingerprints_the_side():
+    """Both ``/research`` and ``/compare`` log ``side`` with ``describe_label`` (length only)."""
+    import inspect
+
+    import casescout.api.app as app_module
+
+    source = inspect.getsource(app_module)
+    assert "describe_text(body.side)" not in source
+    assert source.count("describe_label(body.side)") == 2

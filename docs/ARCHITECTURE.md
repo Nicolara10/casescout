@@ -36,7 +36,7 @@ flag for each case. It is a research tool, **not legal advice**.
 | H4 | Secrets are read from env only | `SecretStr` settings. Never logged. Scrubbed from fixtures |
 | H5 | Case text is untrusted data | §9 |
 | H6 | Surface uncertainty | Empty lists are valid output. Flags have UNKNOWN / UNDETERMINED states. The system never says "good law" |
-| H7 | Client facts never reach third-party data services | Remote search is an operator gate, off by default. Outbound queries come only from a controlled vocabulary (§6.2). The **only** recipient of situation text is the configured LLM provider, and the UI discloses this |
+| H7 | Client facts never reach third-party **data sources**, and this app never records them in model-SDK logs or telemetry. **Two claims, kept apart.** **S (sources, enforced):** with `Settings.local_only_sources` (default **on**), answering a question makes **zero** requests to any case-law or statute source (cache-only query clients, deny-all transport, statutes from the local store, startup `ValueError` on a conflicting remote option). **M (model provider, disclosed):** the situation text and opinion excerpts **are sent** to the configured LLM provider; the app turns the SDK's logging and tracing off, and the provider's retention terms apply. S does not change M, and neither is called "confidential mode". The page states M next to the input. Tests: `tests/test_source_egress.py` (S), `tests/test_llm_egress_disclosure.py` (M) | `config.check_local_only` and `composition.py` (§6.2); `AnthropicProvider` client options (§10.1) |
 
 ---
 
@@ -186,6 +186,9 @@ SearchFilters (from Issue.forum + law_type; ∩ in-scope court allowlist; ca5 �
 
 | Control | Enforcement |
 | --- | --- |
+| Local-only sources (claim S) | `Settings.local_only_sources=True` (default) is read only in `config.py` (the cross-check) and the composition root. Query-time `CourtListenerClient` and `GovinfoClient` are built with `HttpGateway(network_enabled=False)`: after the allowlist check and the cache read, a miss raises `EgressDisabled(SourceError)` before any credential, budget, or I/O, and the transport underneath is deny-all (any injected transport is ignored). The agent gets `lookup=None`, `fetcher=None`, `inbound=None`, `remote=None`, and `StoredStatuteSource(store)`. `local_only_sources` with `remote_search_enabled` or `inbound_expansion_enabled` is a `ValueError` at `Settings` validation and again in `build_research_agent`. **Ingest** (`python -m casescout.ingest`, `... statutes`, `casescout.graph`) builds its own network-enabled clients: it is operator-driven and corpus-derived, never matter-derived |
+| No model-derived dates or courts | `CourtListenerRemoteSearch` ignores the retriever's `SearchFilters`: the planner's `date_range` and its law-type/forum court subset can echo a confidential date or choice, so they are a **local post-filter only** (the retriever re-checks every remote hit). A remote request carries vocabulary phrases and the static public in-scope court list, never dates (the `ca5` cutoff is likewise enforced locally). Test: a private date in the planner's `date_range` with the gate ON appears in no outbound request |
+| Accepted residue (disclosed) | Only when remote search is explicitly enabled: the SET of vocabulary phrases still reflects the model's issue reading (their ORDER is canonical: sorted), and which public follow-up IDs the negative-treatment and inbound lookups name depends on the local filters. Curated phrases and public IDs only, never matter text |
 | Operator gate | `Settings.remote_search_enabled=False` (default) is read only in the composition root. When false, **every** query-time `/search/` consumer is built with `remote=None`: the retriever **and** `GoodLawChecker` (§12.3). The agent never sees settings and has no way to attach a remote capability, so **the retry loop cannot enable it**. ID-only GETs (opinion, opinions-cited) carry public CourtListener IDs only and stay budgeted |
 | Typed queries | `CourtListenerClient.search` accepts only a `RemoteQuery`. The query-time constructor is `RemoteQuery.from_terms(terms: list[TermId], courts, date_range)`, which renders phrases from the curated `VOCAB` (~200 legal-issue terms, operator-editable TOML in `domain/`). The planner schema types `area_terms` as an enum, so free strings fail validation |
 | Other constructors | `RemoteQuery.from_operator_seed()` (ingest only) and `RemoteQuery.negative_treatment(opinion_id)` (fixed phrase list + public ID; `graph` only). The architecture test forbids other callers |
@@ -336,7 +339,18 @@ hops raise `DisallowedRequest` without contacting the destination. Tests also co
 cluster redirects and rejected pagination URLs.
 
 **Out-of-band egress**, documented in the README and not reachable from `sources/`: the
-Anthropic SDK (the H7 recipient) and the one-time Hugging Face model download at setup.
+Anthropic SDK (the claim-M recipient) and the one-time Hugging Face model download at setup.
+The SDK is built with `open_telemetry={"traces": False, "propagation": False}` (an explicit
+option makes it read none of the `ANTHROPIC_OPEN_TELEMETRY*` variables, so content-mode spans cannot
+be switched on from the environment) and `silence_sdk_logging()` puts the SDK's and its HTTP
+stack's loggers (`anthropic`, `httpx2`, `httpcore2`, `httpx`, `httpcore`) above CRITICAL with
+`propagate=False` and a `NullHandler`, after the SDK is imported (its import reads `ANTHROPIC_LOG`
+and installs a root handler). Without this, `ANTHROPIC_LOG=debug` logs every request body. Tests
+run the SDK in a subprocess with the debug and OTLP variables set, beside a control proving the
+sinks catch the canary. `eyecite` logs raw matched citation text at WARNING on its overlap branch;
+the call sites that feed it model-written text (`textguard`, `graph.extract`) silence its logger
+tree first (`domain.loglock`). Each lockdown is a level, no propagation, a null handler **and a drop-everything filter** on the payload loggers (plus a name-based drop on the root handlers), re-applied before every model request and every parse, so a later `setLevel(DEBUG)` or a handler added to `anthropic._base_client` cannot reopen the dump (a filter, unlike a level or handler, survives reconfiguration). **Pinned model destination:** the SDK client gets an explicit validated `base_url` (exactly `https://api.anthropic.com`; any other origin is a construction error), `follow_redirects=False` (a 307/308 would replay the prompt body to the origin it names) and `trust_env=False` (no ambient proxy variables); `ANTHROPIC_BASE_URL` is never consulted. **Serving embedder:** the query-time process loads the embedding model with `local_files_only` and `HF_HUB_OFFLINE=1`, so it cannot reach Hugging Face; the model must be provisioned first by ingest, which may download it. Operators: leave raw request URLs out of the access log of whatever
+fronts the API (uvicorn `--no-access-log`, or a proxy log format without the request line).
 
 **10.2 Budget, retries, errors, logging.**
 
@@ -345,7 +359,7 @@ Anthropic SDK (the H7 recipient) and the one-time Hugging Face model download at
 | `ApiBudget` | Sliding window persisted in SQLite, shared by ingest and the API. `cl_per_minute=5`, `cl_per_hour=50`, `cl_per_day=125`, `cl_query_reserve=25` (ingest stops at 100/day). Citation Lookup has its own bucket. govinfo: `govinfo_api` (api.govinfo.gov, `govinfo_per_hour=1000`, up to 36000) and a light `govinfo_www` (keyless link/content hops, 60/min). A 429 or 503 `Retry-After` is honored Ingest waits on the minute/hour windows. Query-time calls wait ≤ 15 s, then raise `BudgetExhausted`, which becomes a notice |
 | Retries (tenacity) | ≤ 4 attempts, exponential backoff + jitter, on timeouts, connection errors, and 502/503/504. A 429 honors `Retry-After` and counts against the budget. Other 4xx are not retried. The Thursday maintenance window (21:00–23:59 PT) is served from the cache or degrades |
 | Errors | `SourceError`, `DisallowedRequest`, `BudgetExhausted`, `NotFound`, `LLMOutputError`, `FilterViolation`, mapped to problem JSON. Partial results are preferred over failure |
-| Logging | Stdlib JSON, a `request_id` contextvar, and a `StepEvent` per step (duration, counts, budget). User text is logged only as length + hash. Secrets are never logged. `GET /health` reports corpus size, `corpus_as_of`, and remaining budget |
+| Logging | Stdlib JSON, a `request_id` contextvar, and a `StepEvent` per step (duration, counts, budget). User text is logged only as length + hash for the situation and as length only for the short `side` (an unkeyed hash of a guessable value is reversible). Secrets are never logged. `GET /health` reports corpus size, `corpus_as_of`, and remaining budget |
 
 ---
 
@@ -353,7 +367,8 @@ Anthropic SDK (the H7 recipient) and the one-time Hugging Face model download at
 
 | Kind | MVP behavior |
 | --- | --- |
-| Federal text | `FederalStatute` via govinfo (Step 3): link-service HTML, with `POST /search` for discovery only. Candidates come from eyecite statute cites in attributable writings (ranked by frequency), plus planner hints, which must resolve |
+| Federal text | `FederalStatute` via govinfo (Step 3): link-service HTML, with `POST /search` for discovery only. Candidates are U.S. Code cites in attributable writings, ranked by frequency, ties by `(title, section)`: a pure function of the corpus, so planner `statute_hints` pick and order **nothing** (they used to break ties, which let a model string reorder outbound requests). In local-only mode (default) text is read from the `statutes` table, which `python -m casescout.ingest statutes` fills (INGEST, govinfo, idempotent); a section never preloaded is simply absent |
+| Statute integrity and currency | `parse_usc_section` rejects markup a reader would not see: an inert `template`/`noscript`, or an element marked `hidden`/`aria-hidden="true"`/`display:none`/`visibility:hidden` or carrying a well-known hiding utility class (`hidden`, `d-none`, `sr-only`, `visually-hidden`, ...; defense in depth, stylesheets are not parsed), overlapping any tracked field (heading, statute, source credit, notes), and a repealed/omitted heading (a `repealedhead`/`omittedhead` field, or an ordinary head whose catchline is a standalone "Repealed."/"Omitted" disposition, bracketed or not; a catchline that merely starts with the word, like "Repealed rights of action", is a real title and is kept) that carries a statute body. An accepted section is stamped `parser="govinfo-usc-html-v3"` (a store preloaded under v2 reads as absent until `ingest statutes` is re-run); the verifier drops a `FederalStatute` without the current provenance (host plus non-empty text is no longer sufficient). `FederalStatute` carries `edition_year` and `current_through`; with no `current_through` the response adds the `STATUTE_CURRENCY_UNKNOWN` notice and the UI says "currency unknown". The store row carries the same fields (migration v2) |
 | Citation-only refs (Florida, or federal not resolved via govinfo) | `CitedStatuteRef(jurisdiction=<derived from the parsed citation: "U.S.C." → FEDERAL, "Fla. Stat."/"Florida Statutes" → FL; unparseable → dropped>, citation_text=<verified span>, source=SourceSpan, text_retrieved=False)`. Tests cover both an FL and a federal citation-only ref. Template: *"§ … cited in {case name}; statutory text not retrieved in this version."* |
 | Florida text | **Deferred** (no API; scraping is fragile). Optional post-19 `FloridaStatutesClient` behind the same interface |
 
@@ -424,7 +439,10 @@ citator. Verify with Shepard's/KeyCite."*
 ## 13. Frontend: FastAPI-served HTML/JS page (Step 15)
 
 A single `index.html` with vanilla JS and hand-written CSS, served from `web/static`: one
-process, no build step, no CDN, strict CSP. Two columns, "Supports you" and "Opposing side would
+process, no build step, no CDN, strict CSP. With scripting disabled or failed the form cannot leak
+the description in a URL: the controls carry no `name` (the script reads them by id), the form is
+`method="post"` with no action, the submit button ships `disabled` until the handler is attached,
+and the app disables trailing-slash redirects (a redirect `Location` would reflect a query). Two columns, "Supports you" and "Opposing side would
 cite". Each card shows the passage, cite, court, binding badge with conditions, caution chip, and
 CourtListener link. **Streamlit rejected:** second process and heavy dependency, limited styling,
 a rerun model that fits a ~60 s call poorly, and harder to lock down for H5.

@@ -17,7 +17,7 @@ dependencies = [
     "uvicorn[standard]",
     "networkx>=3.3",
     "eyecite>=2.7",
-    "anthropic",
+    "anthropic>=2.18,<3",  # reviewed SDK line: its logging/tracing hooks are locked down in llm/
 ]
 
 [project.optional-dependencies]

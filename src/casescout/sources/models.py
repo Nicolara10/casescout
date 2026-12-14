@@ -296,6 +296,9 @@ class UscSection(_DTO):
     last_modified: datetime | None = None
     source_url: str
     retrieved_at: datetime  # when the body was fetched (the cache entry's time on a cache hit)
+    # Which parser accepted the document. Set ONLY by ``parse_usc_section``; ``None`` means the
+    # object did not come through the validated parser (a hand-built or foreign value).
+    parser: str | None = None
 
     @property
     def citation(self) -> str:

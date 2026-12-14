@@ -80,15 +80,14 @@ def test_prose_shaped_sections_are_rejected(section):
     assert all(valid_section(s) for _t, s in parse_usc(f"42 U.S.C. § {section}"))
 
 
-def test_rank_candidates_needs_text_corroboration_and_orders_by_frequency():
+def test_rank_candidates_orders_by_frequency_then_citation():
     texts = ["42 U.S.C. § 1983 and 28 U.S.C. § 1331. 28 U.S.C. § 1331 again.", "28 U.S.C. § 1331"]
-    got = rank_candidates(["18 U.S.C. § 242", "42 U.S.C. § 1983"], texts)
-    assert got == [(28, "1331"), (42, "1983")]  # 18/242 is hinted but never cited: dropped
-    assert rank_candidates(["18 U.S.C. § 242"], []) == []
-    tied = rank_candidates(["42 U.S.C. § 1983"], ["28 U.S.C. § 1331 42 U.S.C. § 1983"])
-    assert tied[0] == (42, "1983")  # among equals the hinted one first
+    assert rank_candidates(texts) == [(28, "1331"), (42, "1983")]
+    assert rank_candidates([]) == []  # nothing the corpus cites: nothing to request
+    tied = rank_candidates(["42 U.S.C. § 1983 28 U.S.C. § 1331"])
+    assert tied == [(28, "1331"), (42, "1983")]  # equal counts: by (title, section), never by hint
     many = " ".join(f"{n} U.S.C. § {n}" for n in range(1, 12))
-    assert len(rank_candidates([], [many])) == 5
+    assert len(rank_candidates([many])) == 5
 
 
 def test_resolve_keeps_only_sections_with_text():

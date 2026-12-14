@@ -22,6 +22,7 @@ from typing import Final
 from casescout.analysis.verify import VerifiedDraft
 from casescout.domain import (
     NOTICE_TEMPLATES,
+    FederalStatute,
     NoticeCode,
     ResearchResponse,
     UsageSummary,
@@ -52,6 +53,9 @@ def assemble(
         codes.append(NoticeCode.NO_OPPOSING_FOUND)
     if not remote_enabled and (checks_failed or not verified.supporting or not verified.opposing):
         codes.append(NoticeCode.REMOTE_DISABLED)
+    # Say so when a SHOWN statute's currency is unknown (edition/current_through are on each one).
+    if any(isinstance(s, FederalStatute) and not s.currency_known for s in verified.statutes):
+        codes.append(NoticeCode.STATUTE_CURRENCY_UNKNOWN)
 
     notices: list[str] = list(verified.notices)  # the verifier's own fixed notices
     for code in codes:

@@ -22,6 +22,15 @@ class DisallowedRequest(SourceError):
     """The request is not on the read-only allowlist (H2). Raised before any network I/O."""
 
 
+class EgressDisabled(SourceError):
+    """Local-only sources mode: this client may read its cache but never send a request.
+
+    Raised after the allowlist check and the cache read, before any budget or I/O. It is a
+    ``SourceError`` so every existing degradation path (notice, "not retrieved") handles it; it is
+    never retried and never papered over by a fallback endpoint.
+    """
+
+
 class MissingTokenError(SourceError):
     """A CourtListener call was attempted without ``COURTLISTENER_API_TOKEN``."""
 

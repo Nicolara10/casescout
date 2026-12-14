@@ -21,19 +21,22 @@ import weakref
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from casescout.domain import (
+    CURRENT_STATUTE_PARSER,
     Case,
     Chunk,
     Citation,
     CitationStatus,
     CourtInfo,
+    FederalStatute,
     Opinion,
     PrecedentialStatus,
     Span,
+    StatuteParser,
     get_courts,
 )
 from casescout.store._fs import chmod_siblings, connect_private
@@ -384,6 +387,65 @@ class MetadataStore:
         """When the newest stored case was fetched (``None`` for an empty corpus)."""
         row = self._conn.execute("SELECT MAX(fetched_at) FROM cases").fetchone()
         return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+    # -- statutes (offline preload for local-only sources) ----------------------------------
+
+    def upsert_statute(self, statute: FederalStatute) -> None:
+        """Store one federal section (jurisdiction ``federal``). Written ONLY by the ingest
+        ``statutes`` step; query time reads it through ``get_statute``."""
+        with self.transaction():
+            self._conn.execute(
+                "INSERT INTO statutes(jurisdiction, title, section, heading, text, source_url, "
+                "edition_year, retrieved_at, current_through, parser) "
+                "VALUES ('federal', ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(jurisdiction, title, section) DO UPDATE SET "
+                "heading=excluded.heading, text=excluded.text, source_url=excluded.source_url, "
+                "edition_year=excluded.edition_year, retrieved_at=excluded.retrieved_at, "
+                "current_through=excluded.current_through, parser=excluded.parser",
+                (
+                    statute.title,
+                    statute.section,
+                    statute.heading,
+                    statute.text,
+                    statute.source_url,
+                    statute.edition_year,
+                    statute.retrieved_at.isoformat(),
+                    statute.current_through.isoformat() if statute.current_through else None,
+                    statute.parser.value if statute.parser else None,
+                ),
+            )
+
+    def get_statute(self, title: int, section: str) -> FederalStatute | None:
+        row = self._conn.execute(
+            "SELECT * FROM statutes WHERE jurisdiction = 'federal' AND title = ? AND section = ?",
+            (title, section),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return FederalStatute(
+                title=row["title"],
+                section=row["section"],
+                heading=row["heading"],
+                text=row["text"],
+                source_url=row["source_url"] or "",
+                retrieved_at=datetime.fromisoformat(row["retrieved_at"]),
+                edition_year=row["edition_year"],
+                current_through=(
+                    date.fromisoformat(row["current_through"]) if row["current_through"] else None
+                ),
+                parser=StatuteParser(row["parser"]) if row["parser"] else None,
+            )
+        except ValueError:  # a row this code cannot read is absent, never half-trusted
+            return None
+
+    def statute_keys(self) -> set[tuple[int, str]]:
+        """``(title, section)`` of every stored federal section whose parser is the CURRENT one."""
+        rows = self._conn.execute(
+            "SELECT title, section FROM statutes WHERE jurisdiction = 'federal' AND parser = ?",
+            (CURRENT_STATUTE_PARSER.value,),
+        ).fetchall()
+        return {(int(r["title"]), str(r["section"])) for r in rows}
 
     # -- stance cache ----------------------------------------------------------------------
 

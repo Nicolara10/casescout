@@ -106,3 +106,72 @@ def test_reembed_flag_is_passed_to_run_ingest(monkeypatch):
     monkeypatch.setattr(cli, "run_ingest", fake_run)
     assert cli.main([]) == 0 and seen["reembed"] is False
     assert cli.main(["--reembed"]) == 0 and seen["reembed"] is True
+
+
+def test_the_serving_embedder_is_built_offline_and_the_ingest_embedder_may_download(
+    monkeypatch, tmp_path
+):
+    """FIX 5: composition (the serving process) must not be able to reach Hugging Face; ingest keeps
+    the ability to provision the model."""
+    import casescout.store as store_module
+    from casescout.composition import build_research_agent
+    from casescout.llm import FakeProvider
+
+    made = []
+
+    class Spy:
+        def __init__(self, hf_name, *, cache_dir=None, batch_size=32, local_files_only=False):
+            made.append(local_files_only)
+            self.local_files_only = local_files_only
+
+    monkeypatch.setattr(store_module, "BgeEmbedder", Spy)
+    s = Settings(_env_file=None, embedder="bge", data_dir=tmp_path)
+    assert cli.build_embedder(s).local_files_only is False  # ingest: may download
+    assert cli.build_embedder(s, offline=True).local_files_only is True
+    assert made == [False, True]
+
+    made.clear()
+    monkeypatch.setattr(
+        "casescout.composition.build_vector_store", lambda settings, embedder: InMemoryVectorStore()
+    )
+    runtime = build_research_agent(
+        Settings(_env_file=None, embedder="bge", data_dir=tmp_path / "d", llm_provider="fake"),
+        provider=FakeProvider(),
+    )
+    assert made == [True]  # the production composition root asks for the offline embedder
+    assert isinstance(runtime.embedder, Spy) and runtime.embedder.local_files_only is True
+    runtime.close()
+
+
+def test_the_bge_embedder_sets_hugging_face_offline_when_asked(monkeypatch):
+    """The real class (``sentence_transformers`` faked: [ml] is not installed in CI)."""
+    import sys
+    import types
+
+    seen = {}
+
+    class ST:
+        def __init__(self, name, **kwargs):
+            seen.update(kwargs)
+            seen["offline_env"] = (
+                __import__("os").environ.get("HF_HUB_OFFLINE"),
+                __import__("os").environ.get("TRANSFORMERS_OFFLINE"),
+            )
+
+        def get_embedding_dimension(self):
+            return 384
+
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=ST)
+    )
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    from casescout.store import BgeEmbedder
+
+    BgeEmbedder(local_files_only=True)
+    assert seen["local_files_only"] is True and seen["offline_env"] == ("1", "1")
+    monkeypatch.delenv("HF_HUB_OFFLINE")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE")
+    seen.clear()
+    BgeEmbedder()  # ingest/provisioning: online
+    assert seen["local_files_only"] is False and seen["offline_env"] == (None, None)

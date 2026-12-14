@@ -39,7 +39,17 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
     log_level: str = "INFO"
 
+    # Local-only sources (ARCHITECTURE §1 H7, claim S; DEFAULT ON). While on, ANSWERING a question
+    # makes no request to CourtListener, govinfo or any other case-law or statute source: the
+    # query-time clients are cache-only (their network layer refuses to send), and statutes come
+    # from the local store (``python -m casescout.ingest statutes`` fills it). It does NOT cover
+    # the model provider, which still receives the description (claim M). Ingest is unaffected.
+    # Combining it with remote_search_enabled or inbound_expansion_enabled is a startup error.
+    # Read only in composition roots.
+    local_only_sources: bool = True
+
     # H7 operator gate: query-time remote /search/ calls. Read only in composition roots.
+    # Needs CASESCOUT_LOCAL_ONLY_SOURCES=false (the two contradict each other).
     remote_search_enabled: bool = False
 
     # Agent loop (Step 13). Per-request caps: exhausting one yields an answer plus a notice.
@@ -98,6 +108,11 @@ class Settings(BaseSettings):
             raise ValueError("CASESCOUT_CL_QUERY_RESERVE must be below CASESCOUT_CL_PER_DAY")
         return self
 
+    @model_validator(mode="after")
+    def _check_local_only(self) -> "Settings":
+        check_local_only(self)
+        return self
+
     @property
     def http_cache_file(self) -> Path:
         return self.http_cache_path or self.data_dir / "http_cache.sqlite3"
@@ -117,6 +132,24 @@ class Settings(BaseSettings):
     @property
     def hf_cache_dir(self) -> Path:
         return self.hf_cache_path or self.data_dir / "hf_cache"
+
+
+def check_local_only(settings: Settings) -> None:
+    """Refuse to start when local-only sources is combined with a query-time source consumer.
+
+    Loud by design: silently ignoring ``remote_search_enabled`` would leave an operator believing
+    live search is on (or, worse, a ``local_only_sources`` they believe holds when it does not).
+    Run by ``Settings`` validation and again at composition (``build_research_agent``), so a
+    ``model_construct``-ed or mutated ``Settings`` cannot slip past."""
+    if settings.local_only_sources and (
+        settings.remote_search_enabled or settings.inbound_expansion_enabled
+    ):
+        raise ValueError(
+            "CASESCOUT_LOCAL_ONLY_SOURCES (default on) forbids CASESCOUT_REMOTE_SEARCH_ENABLED and "
+            "CASESCOUT_INBOUND_EXPANSION_ENABLED: answering a question may not contact any "
+            "case-law or statute source. Turn the remote option off, or set "
+            "CASESCOUT_LOCAL_ONLY_SOURCES=false to accept live source requests."
+        )
 
 
 @lru_cache

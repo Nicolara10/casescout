@@ -76,10 +76,15 @@ def build_courtlistener_client(
     *,
     priority: Priority | str,
     transport: httpx.BaseTransport | None = None,
+    network_enabled: bool = True,
 ) -> CourtListenerClient:
+    """``network_enabled=False`` builds the CACHE-ONLY client used at QUERY time in local-only
+    mode (see ``HttpGateway``). The ingest CLIs never pass it: ingest is the one place that talks
+    to the sources, driven by the operator's seeds rather than by a matter."""
     priority = Priority(priority)
     secure_dir(settings.data_dir, tighten_existing=True)  # the app's own data dir: 0700
     return CourtListenerClient.create(
+        network_enabled=network_enabled,
         token=settings.courtlistener_api_token,
         cache=HttpCache(settings.http_cache_file, max_bytes=settings.http_cache_max_bytes),
         budget=ApiBudget(settings.api_budget_file, budget_limits_from(settings)),
@@ -95,8 +100,11 @@ def build_govinfo_client(
     *,
     priority: Priority | str,
     transport: httpx.BaseTransport | None = None,
+    network_enabled: bool = True,
 ) -> GovinfoClient:
-    """The budget file is shared with the CourtListener client; only the govinfo buckets differ."""
+    """The budget file is shared with the CourtListener client; only the govinfo buckets differ.
+    ``network_enabled=False``: the cache-only query-time client (see ``build_courtlistener_client``).
+    """
     priority = Priority(priority)
     secure_dir(settings.data_dir, tighten_existing=True)
     limits = BudgetLimits(
@@ -105,6 +113,7 @@ def build_govinfo_client(
         query_max_wait=settings.cl_query_max_wait,
     )
     return GovinfoClient.create(
+        network_enabled=network_enabled,
         api_key=settings.govinfo_api_key,
         cache=HttpCache(settings.http_cache_file, max_bytes=settings.http_cache_max_bytes),
         budget=ApiBudget(settings.api_budget_file, limits),

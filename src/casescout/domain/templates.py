@@ -124,6 +124,10 @@ NOTICE_TEMPLATES: Final[dict[NoticeCode, str]] = {
         "A follow-up search pass could not be completed; results from the earlier pass are shown."
     ),
     NoticeCode.STATUTE_UNAVAILABLE: ("Some statutes could not be retrieved and are not shown."),
+    NoticeCode.STATUTE_CURRENCY_UNKNOWN: (
+        "The currency of some statute text could not be determined; confirm the current "
+        "version of each statute before relying on it."
+    ),
 }
 
 TEMPLATE_FRAGMENTS: Final[frozenset[str]] = frozenset(
