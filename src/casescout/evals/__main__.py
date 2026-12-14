@@ -18,7 +18,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from casescout.config import get_settings
+from casescout.config import SettingsError, get_settings
 from casescout.evals.attribution import run_attribution_gate
 from casescout.evals.harness import run_eval
 from casescout.evals.report import check_stamp, write_report
@@ -37,7 +37,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stamp", default=None, help="report directory name (default: timestamp)")
     args = parser.parse_args(argv)
 
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except SettingsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     try:
         if args.stamp is not None:
             check_stamp(args.stamp)  # before the run, so a bad name never wastes one

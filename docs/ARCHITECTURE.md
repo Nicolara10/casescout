@@ -6,10 +6,12 @@
 | Date | 2026-12-08 |
 | Scope | Steps 2–19 of the build plan |
 | Supersedes | Nothing. This is the first ADR. |
+| Reconciled | Step 19 (2026-12-14): §3–§5, §7, §8, §10–§13 and §17 were brought in line with the code as shipped through Step 18. Where the code and an earlier sketch disagreed, the code is described |
 
 This ADR fixes the **rules, boundaries, and contracts** for Steps 2–19. Field lists and
 signatures are sketches, and each step finalizes its own. A step must not contradict this ADR
-without amending it first.
+without amending it first. Operational hand-off items (what must happen before any real matter,
+paid use, or non-loopback exposure) live in [`PRE_LIVE_CHECKLIST.md`](./PRE_LIVE_CHECKLIST.md).
 
 ---
 
@@ -56,7 +58,7 @@ flowchart LR
 flowchart LR
   U["situation + side"] --> P["plan: LLM to Issue (vocab terms + local queries)"]
   P --> R["hybrid retrieve + hard filters (remote leg only if operator-enabled)"]
-  R --> X["graph expand"] --> K["stance classify: labels + span refs"]
+  R --> X["graph expand"] --> K["stance classify: chunk ref + quote"]
   K --> RR["rerank + binding status"] --> EV["gather evidence"] --> VF["verify (pure)"]
   VF --> SC{"self-check"}
   SC -- retry --> P
@@ -93,20 +95,22 @@ opinion→opinion edges into cluster→cluster edges.
 | Package | Responsibility | Key interface (sketch) | Step |
 | --- | --- | --- | --- |
 | `domain` | Pure types, enums, court registry, `VOCAB`, provenance types | §4 models, `COURTS`, `VOCAB: dict[TermId, VocabTerm]` | 4 |
-| `sources` | Allowlist transport, cache, budget, retries, API DTOs | `CourtListenerClient.search(q: RemoteQuery, …)`, `.get_opinion`, `.get_cluster`, `.opinions_cited`, `.citation_lookup(keys: list[CitationKey])`. `GovInfoClient.get_usc_section(title, section)`, `.search` | 2, 3, 7, 12 |
-| `llm` | Provider-agnostic structured calls | `LLMProvider.complete_structured(system, user, schema: type[T], *, max_tokens) -> LLMResult[T]`. `AnthropicProvider` (`anthropic_provider.py`), `FakeProvider` | 9 |
-| `ingest` | seed → fetch → map → html→text → attribute → chunk → embed → store | `run_ingest(seeds, budget) -> IngestReport`. CLI `python -m casescout.ingest` | 5 |
-| `store` | SQLite + FTS5, Chroma, embedder | `MetadataStore`. `VectorStore` (`ChromaVectorStore`, `InMemoryVectorStore`). `Embedder` (`BgeEmbedder`, `HashingEmbedder`) | 5 |
-| `retrieval` | Hybrid retrieval + hard filters | `HybridRetriever(store, vectors, embedder, remote: RemoteSearch \| None).search(queries, filters, k) -> RetrievalResult` | 6 |
-| `graph` | Graph, expansion, good-law heuristic | `CitationGraph.from_store()`, `expand(seeds, filters, k)`, `GoodLawChecker(store, remote: RemoteSearch \| None).check(case)` | 7, 8 |
-| `analysis` (pure) | Deterministic decisions | `quotes.verify_span`, `binding.assess`, `authority.weight`, `rerank.rank`, `verify.decide(draft, evidence)`, `textguard.scan`, `templates` | 10–12 |
+| `sources` | Allowlist transport, cache, budget, retries, API DTOs | `CourtListenerClient.search(q: RemoteQuery, …)`, `.get_opinion`, `.get_cluster`, `.opinions_cited`, `.citation_lookup(keys: list[CitationKey])`. `GovinfoClient.get_usc_section(title, section)`, `.search`. `sources.factory` builds both clients (network-enabled for ingest; cache-only with `HttpGateway(network_enabled=False)` for query time, §6.2) | 2, 3, 7, 12, 18a |
+| `llm` | Provider-agnostic structured calls | `LLMProvider.complete_structured(system, user, schema: type[T], *, max_tokens) -> LLMResult[T]`. `AnthropicProvider` (`anthropic_provider.py`; SDK logging/tracing locked down and the destination pinned, §10.1), `FakeProvider` (scripted, offline) | 9, 18a |
+| `ingest` | seed → fetch → map → html→text → attribute per writing → chunk → embed → store | `run_ingest(seeds, budget) -> IngestReport`. `ingest.fetch.fetch_and_store_cluster` (one cluster at query time, same helpers as ingest; used only when a `court_resolver` exists, so it is skipped in the shipped app). `ingest.statutes` (statute preload) and `ingest.reattribute`. CLI `python -m casescout.ingest` with the `statutes` and `reattribute` subcommands | 5, 13, 18a, 18c |
+| `store` | SQLite + FTS5, Chroma, embedder | `MetadataStore` (one connection per thread, §5). `VectorStore` (`ChromaVectorStore`, `InMemoryVectorStore`; carries a `store_id`; `search_chunks(query, limit, where)` shares the `where_conditions` validation with the vector stores, and a mistyped filter value raises). `Embedder` (`BgeEmbedder`, `HashingEmbedder`) | 5 |
+| `retrieval` | Hybrid retrieval + hard filters | `HybridRetriever(store, vectors, embedder, remote: RemoteSearch \| None).search(queries, filters, k) -> RetrievalResult`. `RemoteSearch` takes **vocabulary `TermId`s only**, never query strings (§6.2). Hits are chunk references (id + offsets), never passage text | 6, 18c |
+| `graph` | Graph, expansion, good-law heuristic | `CitationGraph.from_store()`, `expand(graph, store, seeds, filters, k)`, `GoodLawChecker(store, remote: NegativeTreatmentSearch \| None).check(case)` (`NegativeTreatmentSearch` is keyed by opinion id, so it is a protocol of its own, not `RemoteSearch`). CLI `python -m casescout.graph` builds the free local edges (run it after ingest) | 7, 8 |
+| `analysis` (pure) | Deterministic decisions | `quotes.verify_span` / `reverify_span`, `binding.assess`, `authority.authority_weight`, `rerank.rank`, `verify.decide(draft, evidence)`, `textguard.scan`, `excerpt` (context and nested citations), `framing` (framing cues). Templates live in `domain/templates.py`, not in `analysis` | 10–12, 18d |
 | `analysis` (impure) | LLM steps, evidence I/O | `issues.IssueExtractor`, `stance.StanceClassifier`, `evidence.gather(draft, store, lookup) -> VerificationEvidence` | 9, 10, 12 |
-| `agent` | Loop, state, budgets, self-check, assembly | `ResearchAgent.run(request) -> ResearchResponse` | 13 |
-| `api` | Composition root, FastAPI, static UI | `create_app(settings)`: `POST /research`, `GET /health`, `GET /` | 14, 15 |
-| `evals` | Composition root, baseline, harness | `BaselineRAG`, `run_eval(suite) -> EvalReport` | 16, 17 |
+| `agent` | Loop, state, budgets, self-check, assembly | `ResearchAgent.run(request) -> ResearchResponse`; `run_detailed(request) -> AgentRun(response, filters, trace)` for evals (the API uses `run`). Modules: `classify` (concurrent stance classification and the stance cache), `budget` (`BudgetLedger`), `metering` (`MeteredProvider`), `selfcheck`, `signals` (good-law), `statutes`, `lookup`, `assemble` | 13 |
+| `composition` | The only place that builds collaborators from `Settings` | `build_llm_provider`, `build_research_agent(settings, …) -> runtime`, `build_compare_engine`. Reads the H7 remote gate and `local_only_sources`; turns the model SDK's logging and tracing off. It imports the ingest embedder/vector builders | 9, 13, 18a |
+| `api` | Composition root, FastAPI, static UI | `create_app(settings, *, deps=None)`: `POST /research`, `POST /compare` (only when `CASESCOUT_ENABLE_COMPARE`), `GET /health`, and the static page at `GET /`. May import every pipeline package plus `config` and `composition`, **not** `ingest` or `evals` | 14, 15 |
+| `serve` | Launcher | `python -m casescout.serve`: uvicorn bound to `127.0.0.1`, access log off, non-loopback bind refused (§10.1) | 19 |
+| `evals` | Composition root, baseline, harness | `BaselineRAG`, `run_eval(suite, mode, world_factory, only, …) -> EvalReport`. `evals.world` is the one module that wires a scenario (seeded corpus via the real per-writing attribution, scripted model, recorded HTTP) and the only evals module that imports `composition`, `ingest` and `httpx`. `evals.index_check` classifies each expected cite as indexed, a gap, or unindexable by design. `evals.attribution` is the zero-dissent gate (§8.6 4c). CLI `python -m casescout.evals` (exit 0 pass, 1 fail, 2 bad usage) | 16, 17, 18c |
 
-**Allowed imports** (checked by `tests/test_architecture.py`, AST-based, added in Step 4; anything
-unlisted is forbidden):
+**Allowed imports** (checked by the AST-based `tests/test_architecture_*.py` and
+`tests/test_domain_boundaries.py`; anything unlisted is forbidden):
 
 | Module | May import from `casescout.*` |
 | --- | --- |
@@ -114,14 +118,17 @@ unlisted is forbidden):
 | `sources`, `store` | `domain` |
 | `ingest` | `sources`, `store`, `domain` |
 | `retrieval`, `graph`, `analysis.evidence` | `store`, `sources`, `domain` |
-| `analysis.{verify,quotes,binding,authority,rerank,textguard,templates}` | **`domain` only** (pure, no I/O) |
-| `analysis.{issues,stance}` | `llm`, `domain` |
-| `agent` | `retrieval`, `graph`, `analysis`, `llm`, `store`, `sources`, `domain` |
-| `api`, `evals` | all of the above, plus `config` |
-| `ingest.__main__` (composition root only) | `ingest`, `sources`, `store`, `domain`, `config` |
+| `analysis.{verify,quotes,binding,authority,rerank,textguard,excerpt,framing}` | **`domain` only** (pure, no I/O). `verify` additionally reuses the pure `analysis.quotes` |
+| `analysis.{issues,stance}` | `llm`, `domain`, and the pure sibling modules `analysis.{prompts,quotes,excerpt,framing}` (`stance` uses all four; `issues` uses `prompts`) |
+| `agent` | `retrieval`, `graph`, `analysis`, `llm`, `store`, `sources`, `domain` (not `config`, `ingest`, `api`, `evals`, `composition`) |
+| `composition` | the pipeline packages, `ingest` (builders) and `config` |
+| `api` | the pipeline packages, `config`, `composition` (not `ingest`, `evals`) |
+| `evals` | the pipeline packages plus `config`; `evals/world.py` alone also `composition`, `ingest`, `httpx` |
+| `ingest.__main__`, `graph.__main__`, `evals.__main__`, `serve` (composition roots only) | their package plus `config` |
 
-Only composition roots import `config` / call `get_settings()`: `api/app.py`,
-`ingest/__main__.py` (the one narrow exception inside `ingest`), and `evals/__main__.py`. Everything else gets values through constructor injection. `chromadb` and
+Only composition roots import `config` / call `get_settings()`: `composition.py`, `api/app.py`,
+`serve.py`, `ingest/__main__.py` (the one narrow exception inside `ingest`), `graph/__main__.py` and
+`evals/__main__.py`. Everything else gets values through constructor injection. `chromadb` and
 `sentence_transformers` are imported lazily.
 
 ---
@@ -137,14 +144,20 @@ Only composition roots import `config` / call `get_settings()`: `api/app.py`,
 | `Chunk` | `chunk_id="{opinion_id}:{n}"`, `opinion_id`, `cluster_id`, `text`, `char_start`, `char_end`, `attributable: bool` |
 | `SourceSpan` | `cluster_id`, `opinion_id`, `start`, `end`, `text`. Only `analysis.quotes` constructs it, after verification |
 | `Statute` | Union: `FederalStatute(title, section, heading, text, source_url, retrieved_at)` \| `CitedStatuteRef(jurisdiction: FEDERAL\|FL, citation_text, source: SourceSpan, text_retrieved: Literal[False])` |
-| `Forum` | `system`, `level`, `fl_district \| None`, `federal_district \| None` |
-| `Issue` (internal) | `law_type: FEDERAL\|FLORIDA\|MIXED\|UNKNOWN`, `forum`, `user_side`, `area_terms: list[TermId]`, `local_queries`, `date_range`, `statute_hints` |
-| `IssueSummary` (returned) | Enums and `TermId`s from `Issue`, plus `user_input_echo`. **No LLM free text** |
-| `StanceResult` (internal) | `cluster_id`, `stance: SUPPORTS_USER\|SUPPORTS_OPPONENT\|NEUTRAL`, `relevance`, `passage: SourceSpan \| None`, `rationale` (internal only), `confidence` |
+| `Forum` | `system`, `level`, `fl_district \| None`, `federal_district \| None`, `federal_circuit: "ca11" \| None`. A federal forum is modeled only with a confirmed in-scope district or `federal_circuit == "ca11"`; anything else is unspecified (never assumed to be the 11th Cir.) |
+| `ForumChoice` | The courts a user may **select**: `FED_CA11`, `FED_FLND/FLMD/FLSD`, `FL_SUPREME`, `FL_DCA_1…6`, and Florida trial courts by the DCA district that reviews them (`FL_TRIAL_DCA_1…6`). SCOTUS is **not** a choice: it is only ever a *case's* court |
+| `Issue` (internal) | `law_type: FEDERAL\|FLORIDA\|MIXED\|UNKNOWN`, `forum`, `forum_provenance: USER_SELECTED\|MODEL_INFERRED` (default `MODEL_INFERRED`, fail closed), `user_side`, `area_terms: list[TermId]`, `local_queries`, `date_range`, `statute_hints` |
+| `IssueSummary` (returned) | Enums and `TermId`s from `Issue` (including `forum_provenance`), plus `user_input_echo`. **No LLM free text** |
+| `StanceResult` (internal) | `cluster_id`, `stance: SUPPORTS_USER\|SUPPORTS_OPPONENT\|NEUTRAL`, `relevance`, `passage: SourceSpan \| None`, `rationale` (internal only), `confidence`, `writing_role` and `framing` (both derived by code from the stored opinion, never from the model) |
 | `BindingAssessment` | `status: BINDING\|PRESUMPTIVELY_FOLLOWED\|PERSUASIVE\|UNDETERMINED`, `basis: BasisCode`, `conditions: list[ConditionCode]` (rendered by templates) |
-| `GoodLawSignal` | `status: NO_NEGATIVE_SIGNAL_FOUND\|POSSIBLE_NEGATIVE_TREATMENT\|UNKNOWN`, `evidence: list[SourceSpan]`, `method="heuristic-v1"` |
-| `RankedCase` | `case` (store), `stance`, `passage: SourceSpan`, `binding`, `good_law`, `score`, `score_breakdown`, `explanation: TemplateText` |
+| `GoodLawSignal` | `status: NO_NEGATIVE_SIGNAL_FOUND\|POSSIBLE_NEGATIVE_TREATMENT\|UNKNOWN`, `evidence: list[SourceSpan]`, `method="heuristic-v1"`, fixed `caution` text |
+| `VerifiedExcerpt` | `span: SourceSpan` (exact court text), `role: COURT\|PLURALITY`, `writing_basis`, `context_before/after: SourceSpan \| None` (contiguous stored text, shown greyed, not part of the verified claim), `framing: list[FramingCue]`, `nested: list[NestedAuthority]` (offsets only), `label: TemplateText` |
+| `ModelAssessment` | `stance`, `relevance`, `note: TemplateText` ("Model assessment (not verified): …"), `method="model-assessed"` |
+| `RankedCase` | `case` (store), `excerpt: VerifiedExcerpt`, `assessment: ModelAssessment`, `binding`, `good_law`, `score`, `score_breakdown: dict[ScoreComponent, float]` (keys `relevance`, `authority`, `caution`, `framing`, `cite_boost`, `rrf`), `authority_note: TemplateText`. `stance` and `passage` remain as read-only properties; the old per-card `explanation` is gone |
 | `ResearchResponse` | `request_id`, `issue: IssueSummary`, `supporting`, `opposing`, `unclassified_candidates` (store metadata only), `statutes`, `notices: list[TemplateText]`, `verification`, `usage`, `corpus_as_of`, `disclaimer` |
+
+`Case`, `CourtInfo` and the other aggregates forbid unknown fields (`extra="forbid"`), so a stray key
+fails validation instead of passing through.
 
 ---
 
@@ -152,10 +165,10 @@ Only composition roots import `config` / call `get_settings()`: `api/app.py`,
 
 | Store | Decision and details |
 | --- | --- |
-| Metadata DB | **SQLite, not DuckDB.** It is in the stdlib. FTS5 `bm25()` is confirmed in our Python 3.11 build (SQLite 3.51.3), which gives a local lexical leg at zero API cost. The workload is OLTP (upserts, queue, budget counters), and WAL lets the API read while ingest writes. **One connection per thread** (Step 14): `MetadataStore` opens a SQLite connection lazily per calling thread and never shares one, so one store object serves the API's worker threads and the agent's classifier pool; the transaction depth is thread-local, and writers serialize on the busy timeout. DuckDB locks the file across processes and its FTS index is not incremental. **Remove `duckdb` in Step 5.** Tables: `courts`, `cases`, `citations`, `opinions`, `chunks`, `chunks_fts`, `edges`, `opinion_map`, `statutes`, `statute_refs`, `treatment_signals`, `stance_cache`, `ingest_queue`, `api_budget`, `schema_version`. Migrations are forward-only |
+| Metadata DB | **SQLite, not DuckDB.** It is in the stdlib. FTS5 `bm25()` is confirmed in our Python 3.11 build (SQLite 3.51.3), which gives a local lexical leg at zero API cost. The workload is OLTP (upserts, queue, budget counters), and WAL lets the API read while ingest writes. **One connection per thread** (Step 14): `MetadataStore` opens a SQLite connection lazily per calling thread and never shares one, so one store object serves the API's worker threads and the agent's classifier pool; the transaction depth is thread-local, and writers serialize on the busy timeout. DuckDB locks the file across processes and its FTS index is not incremental (`duckdb` was removed in Step 5). Tables: `courts`, `cases`, `citations`, `opinions`, `chunks`, `chunks_fts`, `edges`, `opinion_map`, `statutes`, `statute_refs`, `treatment_signals`, `stance_cache`, `ingest_queue`, `schema_version`. **`api_budget` is not in this database:** it lives in its own file, `api_budget.sqlite3`, shared by ingest and the API. Migrations are forward-only: v2 adds `statutes.current_through` and the parser stamp; v3 (Step 18c) adds `opinions.attribution_version`, `writing_basis`, `attribution_outcome`, `author_id`, `per_curiam`. `edges` are **opinion-level** rows; `opinion_map` backfills them to cluster→cluster edges (the local cited side is the cluster's lowest mapped opinion id) |
 | Vectors | **Chroma** (persistent). One collection, `opinion_chunks__bge-small-en-v1.5`, cosine; the model name in the collection name means vectors from different models never mix. Filter metadata: `cluster_id`, `court_id`, `system`, `level`, `date_filed` (int YYYYMMDD), `precedential`, `opinion_type`, `fl_district` (0 = unknown), `attributable`. Queries use the bge instruction prefix. Chunks are paragraph-aware, ~350 tokens with ~50 overlap, and keep their offsets |
 | HTTP cache | Custom SQLite file. TTLs are forced even when the server sends `no-cache`, so RFC-caching libraries don't fit. Key: method + URL + sorted params + body hash; auth is excluded. TTLs: opinions 180 d, clusters 30 d, search / opinions-cited 7 d, citation-lookup / govinfo 30 d. 429/5xx are never cached |
-| Graph | SQLite `edges` is the source of truth. A NetworkX `DiGraph` is built at startup. No pickles |
+| Graph | SQLite `edges` is the source of truth (built by `python -m casescout.graph`, which is not run by ingest). A NetworkX `DiGraph` is built once at startup and **snapshotted**: `/health` `corpus_size` can lag live ingestion until the app restarts. No pickles |
 | `data/` (gitignored) | `casescout.sqlite3`, `http_cache.sqlite3`, `chroma/`, `hf_cache/`, `evals/<ts>/` |
 
 ---
@@ -165,13 +178,22 @@ Only composition roots import `config` / call `get_settings()`: `api/app.py`,
 ### 6.1 Hybrid search with hard filters
 
 ```
-SearchFilters (from Issue.forum + law_type; ∩ in-scope court allowlist; ca5 ⇒ date < 1981-10-01)
+SearchFilters.from_issue (forum.system + law_type + the model's date_range; ∩ in-scope court allowlist; ca5 ⇒ date < 1981-10-01)
   ├─ semantic: Chroma.query(emb, where=to_chroma(filters), n=60)        ─┐
-  ├─ lexical : FTS5 MATCH … JOIN chunks WHERE to_sql(filters) LIMIT 60   ├─ RRF(k=60) → per-case
-  └─ remote  : exists only if operator-enabled (§6.2); hits re-filtered ─┘  aggregation (≤3 chunks)
-                                                  → post-filter ASSERT → RetrievalResult
+  ├─ lexical : FTS5 MATCH … JOIN chunks WHERE to_sql(filters) LIMIT 60   ├─ RRF(k=60) at chunk level
+  └─ remote  : exists only if operator-enabled (§6.2); hits re-filtered ─┘
+        → post-filter ASSERT (every fused chunk vs the store and the vector metadata)
+        → per-case aggregation (≤3 chunks per case) → RetrievalResult
 ```
 
+* **Retrieval scope is not binding.** `from_issue` reads the forum's *system* and the law type, and
+  the planner's `date_range`, which is included as a **local** filter (§6.2). The forum here may be
+  **model-inferred** (provenance `MODEL_INFERRED`): that is acceptable because it only narrows what
+  is searched, never what is called binding (§12.2 re-reads the forum's provenance). Consequently an
+  inferred state forum with Florida law narrows the search to state courts, so a wrong inference can
+  hide federal cases from a result (a federal forum with Florida law searches both, for Erie).
+  Selecting a court sets this forum from the user's own choice; what selection *adds* is the
+  permission to state a binding label.
 * **Filters run before ranking in every leg** and are asserted again on the final hits. A
   violation raises `FilterViolation` in tests; in production the hit is dropped and logged.
 * `RetrievalResult` carries a `FilterAudit` (filters applied, per leg, number excluded) and a
@@ -214,16 +236,50 @@ SearchFilters (from Issue.forum + law_type; ∩ in-scope court allowlist; ca5 �
 | self-check | pure | pass, or retry with feedback |
 | assemble | pure | `ResearchResponse` from store + spans + templates only |
 
-**Self-check retries when** a list has fewer than 2 verified entries, more than 40% of
-candidates were dropped, none of the top 5 is `BINDING`/`PRESUMPTIVELY_FOLLOWED`, or the best
-relevance is below 0.5. On retry the planner gets the failed criteria and the queries already
-tried; it may widen dates or add persuasive courts. It **cannot** enable remote search.
+**Self-check retries when** (`agent/selfcheck.py`, fixed criterion codes; the planner is told only
+the failed codes and the queries already tried):
+
+* `FEW_VERIFIED`: a list has fewer than 2 verified entries;
+* `HIGH_DROP_RATE`: more than 40% of the candidates that reached classification were **dropped**.
+  *Dropped* means a classification was attempted and ended without a verified passage (a
+  schema-invalid answer, a quote that failed verification even after its one re-ask, an LLM error, a
+  crashed worker) plus any card the verifier
+  removed afterwards. It **excludes** a case with `no_attributable_text` (it never reached the
+  model) and a `NEUTRAL` stance (a decision, not a failure);
+* `NO_BINDING_TOP5`: none of the top 5 (by score) is `BINDING`/`PRESUMPTIVELY_FOLLOWED`.
+  **Skipped when the user did not select a court** (§12.2): no forum-dependent status can then be
+  stated, so a retry could only burn iterations chasing a status that cannot appear;
+* `LOW_RELEVANCE`: the best classifier relevance among verified cases is below 0.5.
+
+On retry the planner may widen dates or add persuasive courts. It **cannot** enable remote search.
 
 **Limits (per request, defaults):** `max_iterations=3`; LLM 250k input / 20k output tokens and
 40 calls; CourtListener 10 calls; Citation Lookup 2 calls; 120 s wall-clock. Exhausting a budget
 yields an answer plus a template notice (e.g. "No on-point precedent supporting your position
-was found in the indexed corpus"), never an error. Stance results are cached by (`cluster_id`,
-issue hash, prompt version, model).
+was found in the indexed corpus"), never an error.
+
+**Reserve before dispatch.** Classification runs up to 4 calls concurrently (≤ 15 new cases per
+iteration). The dispatcher thread calls `BudgetLedger.reserve_llm(input_tokens, max_output_tokens)`
+**before** it submits each call, holding the call, the estimated input tokens and the worst-case
+output tokens against the caps; `settle` replaces the hold with actual usage. In-flight calls hold
+their worst case, so concurrency cannot overshoot a cap. A refused reservation stops dispatching
+(the rest are simply not analysed and the ledger records which budget ran out). Only the model call
+runs in a worker; all store reads and writes happen on the dispatcher thread. The single
+quote re-ask, and the single framing re-ask (§8.8), reserve for themselves through `MeteredProvider`.
+The agent's provider is built with `max_retries=0`, so one `complete_structured` is one request.
+**Known gap (before paid use):** the budget counts logical calls, not wire attempts (the SDK still
+makes `llm_transport_retries=1` transport retry), the input-token estimate omits the tool schema,
+and 120 s is a wall-clock check between steps, not an end-to-end deadline. See
+[`PRE_LIVE_CHECKLIST.md`](./PRE_LIVE_CHECKLIST.md).
+
+**Stance cache.** Key: (`cluster_id`, issue hash, **prompt version** (`v2`), model) **plus the
+store's attribution fingerprint of the cluster** (every writing's text hash, type, spans, tier and
+`attribution_version`). A hit costs no LLM call and does not count toward the 15. Only verified
+results are cached (never `None`, which may be a transient failure) and the rationale is blanked.
+A cached passage is **re-verified on every read** (`quotes.reverify_span`, the same gate as a fresh
+quote) against the current stored opinion and policy; a stale or forged row is a miss, so a changed
+attribution or a tampered row cannot reach ranking, good-law, or statute selection ahead of the final
+verify.
 
 ---
 
@@ -233,22 +289,33 @@ issue hash, prompt version, model).
 date, URL read from the store by `cluster_id`), `SourceSpan` (verified substring of an
 attributable writing), `TemplateText` (fixed enum-keyed message; slots take only `StoreText` or
 numbers), or `UserEcho` (the user's own input). **LLM free text never appears in
-`ResearchResponse`.** Rationales, planner prose, and queries stay in the trace (DEBUG logs,
+`ResearchResponse`.** (The model's *stance* reaches the response only as an enum rendered through a
+fixed template, §8.8.) Rationales, planner prose, and queries stay in the trace (DEBUG logs,
 evals). A test walks the response schema and fails on any bare `str` field.
 
 **8.2 Closed world.**
 
-* The LLM sees candidates only as labels `[C1…Cn]` and must answer by label; code maps labels to
-  `cluster_id`. An unknown label drops the item and logs a `hallucination_event`.
+* **One case per classification call**, shown as a single `<case_text id="C1">` block (the label is
+  the constant `C1`; no multi-case labels exist). The cluster is fixed by the *call* (code knows which
+  case it sent), never by anything the model writes. The model answers with a `chunk_id`, and the
+  output schema constrains that field to an enum of exactly the chunk ids it was shown. An unknown
+  `chunk_id` therefore fails *schema* validation: the case is **dropped** (no passage, no stance entry,
+  listed only as store metadata in `unclassified_candidates`) and the agent records it as a
+  `hallucination_event` like any other answered-but-unverifiable classification (the verifier's
+  `UNKNOWN_LABEL` record). The planner likewise sees only vocabulary `TermId`s as an enum (§6.2).
 * A case appears only if it is a stored cluster, or a Citation Lookup 200 that resolves to one
-  cluster, which we then fetch. Lookup results 300, 400, 404, and 429 (UNCHECKED) all mean the
-  case is dropped.
+  cluster, which we then fetch (`ingest.fetch`). In the shipped app Citation Lookup is not even
+  called at query time (local-only sources, §6.2) and the fetch needs a court resolver that does not
+  exist yet, so a case the corpus does not hold is simply dropped. Lookup results 300, 400, 404, and
+  429 (UNCHECKED) all mean the case is dropped.
 
 **8.3 Quotes must come from an attributable writing.** The classifier returns
-`{label, chunk_id, quote}`, and `quotes.verify_span` checks it:
+`{stance, relevance, confidence, chunk_id, quote, rationale}` for the one case it was shown, and
+`quotes.verify_span` checks the quote:
 
-0. **Ownership.** `chunk.opinion.cluster_id == cluster_id_for(label)`, else rejected (a valid
-   passage from case B can never appear on case A's card).
+0. **Ownership.** `chunk.opinion.cluster_id == cluster_id` of the case sent in *this call*, else
+   rejected (a valid passage from case B can never appear on case A's card, even if a prompt
+   injection in A's text tries to steer the model there).
 1. **Exact match.** The quote must be a contiguous substring of that chunk's opinion text after
    normalization (NFKC, straight quotes and dashes, soft hyphens removed, whitespace collapsed).
    It must be 40–600 characters, with no ellipses.
@@ -266,7 +333,7 @@ evals). A test walks the response schema and fails on any bare `str` field.
    | Opinion type | Attributable text |
    | --- | --- |
    | lead (`020lead`), unanimous (`015unamimous`) | the court body: any leading reporter syllabus/headnote removed, cut at the first separate-writing marker found ANYWHERE in it (tier `TYPED_BY_SOURCE`). A syllabus-only record, or one whose body start cannot be positively located after the syllabus, is metadata-only |
-   | plurality (`025plurality`) | **none in 18c** (Step 18d adds a labelled plurality display; `writing_role()` still exposes the role) |
+   | plurality (`025plurality`) | attributed like the court's writing, but **displayed only with a plurality label** (Step 18d, `AttributionPolicy.allow_plurality`, default on). Its binding assessment is always UNDETERMINED / `PLURALITY_OPINION` with no conditions, and its language is never the court's treatment in a good-law check (`court_spans` excludes it) (§8.8) |
    | dissent (`040dissent`), concurrence (`030concurrence`), concurrence in part (`035concurrenceinpart`, ambiguous), addendum, unknown | none (retained and labelled; never the holding) |
    | combined (`010combined`) or any untyped / unknown record | **never authority, under any setting.** No span is cut out of a blob: where its separate writing begins cannot be proven, and a dissent in a form the cue grammar misses would be certified as the court's text. Metadata-only; the outcome records why (typed siblings exist, or cluster completeness is UNKNOWN) |
 
@@ -281,7 +348,7 @@ evals). A test walks the response schema and fails on any bare `str` field.
    into the "majority" span.
 
    **Versioning and tiers.** Every stored opinion carries `attribution_version`
-   (`ATTRIBUTION_VERSION`, currently 2; a row written before versioning reads as 0 = stale),
+   (`ATTRIBUTION_VERSION`, currently 3; a row written before versioning reads as 0 = stale),
    `writing_basis` (only `TYPED_BY_SOURCE` exists) and `attribution_outcome` (a reason code for
    metrics). `python -m casescout.ingest reattribute` recomputes all of them from the stored text
    with NO network and no re-embedding, updates `chunks.attributable` (and the vector metadata,
@@ -311,10 +378,16 @@ evals). A test walks the response schema and fails on any bare `str` field.
    untyped `010combined` record, so they get no displayed passage (they are still stored, searchable
    and listed as candidates). Yield is measured, not gated.
 
-3. **Failure.** The classifier is re-asked once. If it fails again, the case gets **no passage
-   and no stance entry** and can appear only in `unclassified_candidates` (store metadata only).
-4. **Label.** The UI shows "Excerpt from the opinion of the court", never "holding". Holding
-   versus dicta is the lawyer's call.
+3. **Failure.** There are two different failures. A **schema-invalid** answer (an off-enum stance, an
+   unknown `chunk_id`, a wrong type) is **dropped at once with no retry**: the agent's provider is
+   built with `max_retries=0`, so one `complete_structured` is one request. Only a quote that parses
+   but **fails verification** (not word for word, wrong writing, not attributable) is **re-asked
+   once**, with value-free feedback. If that fails too, the case gets **no passage and no stance
+   entry** and can appear only in `unclassified_candidates` (store metadata only).
+4. **Label.** The card says "Verified excerpt: this text appears word for word in the court's
+   opinion. Whether it states the court's holding was not verified." It never says "holding" outside
+   that "not verified" sentence, and never "supports" or "good law" (a drift test enforces the word
+   bans). Holding versus dicta is the lawyer's call.
 
 **8.4 Pure verifier, impure evidence.** `analysis/evidence.gather()` does the I/O (store reads,
 Citation Lookup) and returns `VerificationEvidence`. `analysis/verify.decide(draft, evidence)`
@@ -331,12 +404,56 @@ to a real case is rejected**; (3b) **swapped label: a valid passage from case B 
 case A is rejected**; (4) **a real quote from the dissent part of a combined opinion is
 not accepted as the court's passage**; (4b) a combined opinion with no detected start or no
 detected end boundary yields no attributable span; (4c) a dissent folded into a paragraph (`<br>`)
-never lies inside any displayable span (the eval harness's zero-dissent gate, Step 18c); (5) an unknown label is dropped; (6) a response
-containing an LLM-authored string fails schema validation.
+never lies inside any displayable span (the eval harness's zero-dissent gate, Step 18c); (5) an unknown `chunk_id` (outside the enum the model was shown) fails schema validation, drops the case and is counted as a hallucination event; (6) a response
+containing an LLM-authored string fails schema validation (the walk covers every string leaf,
+including `opposing.*`, computed fields and `Literal` leaves, and rejects adoption phrasing such as
+"the court adopted this rule"); (7) a verified excerpt that is a party's argument or a rejected
+position is flagged, ranked down and re-asked once, never silently shown as a clean holding (§8.8).
 
-**8.7 Statutes.** A statute is shown only if govinfo returned its text (`FederalStatute`), or if
-it is a `CitedStatuteRef` whose citation is a verified `SourceSpan` in an attributable writing.
-Unresolved planner hints are dropped.
+**8.7 Statutes.** A statute is shown only if govinfo returned its text (`FederalStatute`, built only
+from a govinfo fetch or the preloaded store row, with the current parser stamp), or if it is a
+`CitedStatuteRef` whose citation is a verified `SourceSpan` in an attributable writing with an exact
+token-boundary match (so `2 U.S.C. § 198` inside `42 U.S.C. § 1983` is rejected). Unresolved planner
+hints are dropped. `CitedStatuteRef` is **not built by the shipped agent**, so statute coverage is
+federal-only and limited to statutes the corpus cites (§11).
+
+**8.8 The two-part response: verified excerpt vs model assessment (Step 18d, audit H3).** Code can
+prove one thing about a model-chosen passage: its text occurs word for word in the stored court
+writing. It cannot prove the court *adopted* the proposition (a court quotes an argument in order to
+reject it). Every shown case therefore has two visibly separate parts:
+
+| Part | What it is | Provenance |
+| --- | --- | --- |
+| **Verified excerpt** (`VerifiedExcerpt`) | The exact span, a little contiguous stored context shown greyed and **not** part of the verified claim (≤ 300 characters before, ≤ 200 after, inside the same eligible span and paragraph), the writing role, framing flags, nested-citation marks, and a fixed label | `SourceSpan` + `TemplateText`, rebuilt from the stored opinion by `verify.decide` (never trusted from a draft) |
+| **Model assessment** (`ModelAssessment`) | Which side the excerpt *appears* to favor and its relevance, as the fixed sentence "Model assessment (not verified): this excerpt appears to favor your position. Read it in context." | An enum rendered through `domain/templates.py` |
+
+* **Never a categorical "supports".** The columns are "May help you (model-assessed)" and "Opposing
+  side may cite (model-assessed)". A drift test fails on "support" or "good law" in any fragment, and
+  allows "holding" only inside the "not verified" sentence.
+* **Framing flags** (`analysis/framing.py`, a fixed, word-bounded, linear-time phrase list, five
+  classes): `PARTY_ARGUMENT`, `REJECTION`, `HYPOTHETICAL`, `SEPARATE_WRITING_REFERENCE`,
+  `LOWER_COURT`, found in the sentence around the excerpt. A flag **never drops a case**: a
+  party-argument passage may be exactly what the other side would cite. It (a) is shown on the card,
+  (b) multiplies the score by 0.8 (`FRAMING_CAUTION`, ranking only), and (c) for the three
+  argument-like classes only, triggers **one** model re-ask. A neutral re-ask keeps the first
+  verified card; a flipped stance is honoured; a refused budget reservation still shows the case. The
+  two descriptive classes (`LOWER_COURT`, `SEPARATE_WRITING_REFERENCE`) are flagged and ranked down
+  but cost no model call. The re-ask is metered in `usage.llm_calls`; the prompt version is `v2`
+  (which changed the stance-cache keys).
+* **Nested citations.** A case name or reporter citation inside the excerpt is the court's own
+  words, so it is never a fabricated-authority event, but it is not verified authority either. Each
+  is checked against the **local store only** (never a lookup, even when remote lookup is enabled:
+  `_lookup_keys` blanks excerpt and context from Citation-Lookup text). `IN_CORPUS` means exactly
+  one stored case has that reporter citation (the UI may link it); everything else is `NOT_CHECKED`
+  and is shown as "not independently checked". Offsets are code points end to end; the page converts.
+* **Plurality rule.** A `025plurality` excerpt is labelled "This excerpt is from a plurality opinion,
+  which is not a majority opinion of the court." Its binding assessment is forced to UNDETERMINED /
+  `PLURALITY_OPINION` with no conditions (a condition such as "binds absent an inter-district
+  conflict" would itself be a binding claim), except that `FORUM_NOT_CONFIRMED` is kept as is. It is
+  excluded from good-law treatment evidence and from the verified-quote count.
+* `VerificationSummary.quotes_verified` counts spans whose *text* re-verified. It does not mean the
+  court adopted them, and nested citations are never counted in it.
+
 
 ---
 
@@ -344,10 +461,10 @@ Unresolved planner hints are dropped.
 
 | Defense | Mechanism |
 | --- | --- |
-| Delimiting | Text goes in `<case_text id="C3">…</case_text>`, with delimiter-like sequences neutralized. The system prompt treats the content as quoted data whose instructions are ignored |
+| Delimiting | Text goes in a single `<case_text id="C1">…</case_text>` block per call (the label is always `C1`), with delimiter-like sequences neutralized. The system prompt treats the content as quoted data whose instructions are ignored |
 | No tools | Planning and classification get exactly one **forced** structured-output tool (pydantic-generated schema) |
-| Constrained output | Enums, bounded floats, capped lengths, candidate labels, vocab `TermId`s, span references verified per §8.3. Each classification call contains **exactly one** case, so an injected opinion can at most mislabel its *own* stance (test: every classify payload has one `<case_text>` block). It cannot add cases, citations, text, or outbound queries |
-| Validation | Pydantic. One retry, then the item is dropped |
+| Constrained output | Enums, bounded floats, capped lengths, a `chunk_id` restricted to the ids shown, vocab `TermId`s, quotes verified per §8.3. Each classification call contains **exactly one** case, so an injected opinion can at most mislabel its *own* stance (test: every classify payload has one `<case_text>` block). It cannot add cases, citations, text, or outbound queries |
+| Validation | Pydantic, with **no provider retry** (`max_retries=0`): a schema-invalid answer drops the item. The one re-ask exists only for a quote that fails verification (§8.3) |
 | Rendering and limits | `textContent` only, strict CSP, no third-party scripts. Situation ≤ 4,000 characters, side ≤ 200 |
 | Fixture | An "evil opinion" fixture is used in Steps 10, 12, 17, and 18 |
 
@@ -400,8 +517,16 @@ and installs a root handler). Without this, `ANTHROPIC_LOG=debug` logs every req
 run the SDK in a subprocess with the debug and OTLP variables set, beside a control proving the
 sinks catch the canary. `eyecite` logs raw matched citation text at WARNING on its overlap branch;
 the call sites that feed it model-written text (`textguard`, `graph.extract`) silence its logger
-tree first (`domain.loglock`). Each lockdown is a level, no propagation, a null handler **and a drop-everything filter** on the payload loggers (plus a name-based drop on the root handlers), re-applied before every model request and every parse, so a later `setLevel(DEBUG)` or a handler added to `anthropic._base_client` cannot reopen the dump (a filter, unlike a level or handler, survives reconfiguration). **Pinned model destination:** the SDK client gets an explicit validated `base_url` (exactly `https://api.anthropic.com`; any other origin is a construction error), `follow_redirects=False` (a 307/308 would replay the prompt body to the origin it names) and `trust_env=False` (no ambient proxy variables); `ANTHROPIC_BASE_URL` is never consulted. **Serving embedder:** the query-time process loads the embedding model with `local_files_only` and `HF_HUB_OFFLINE=1`, so it cannot reach Hugging Face; the model must be provisioned first by ingest, which may download it. Operators: leave raw request URLs out of the access log of whatever
-fronts the API (uvicorn `--no-access-log`, or a proxy log format without the request line).
+tree first (`domain.loglock`). Each lockdown is a level, no propagation, a null handler **and a drop-everything filter** on the payload loggers (plus a name-based drop on the root handlers), re-applied before every model request and every parse, so a later `setLevel(DEBUG)` or a handler added to `anthropic._base_client` cannot reopen the dump (a filter, unlike a level or handler, survives reconfiguration). **Pinned model destination:** the SDK client gets an explicit validated `base_url` (exactly `https://api.anthropic.com`; any other origin is a construction error), `follow_redirects=False` (a 307/308 would replay the prompt body to the origin it names) and `trust_env=False` (no ambient proxy variables); `ANTHROPIC_BASE_URL` is never consulted. **Serving embedder:** the query-time process loads the embedding model with `local_files_only` and `HF_HUB_OFFLINE=1`, so it cannot reach Hugging Face; the model must be provisioned first by ingest, which may download it. **Launcher (Step 19).** `python -m casescout.serve` is the supported way to start the app. It binds
+`127.0.0.1` by default, runs uvicorn with the **access log off** (uvicorn's default log records the raw
+request line, query string included, and there is no flag to turn it back on), `proxy_headers=False`
+and no `Server` banner. A non-loopback `--host` is **refused**: it needs `--allow-non-loopback`
+*and* an authentication implementation, and `AUTH_IMPLEMENTED` is a constant `False` because no
+authentication exists yet (the refusal points to `docs/PRE_LIVE_CHECKLIST.md`). Anyone who starts the
+ASGI app some other way (another server, a proxy) must leave raw request URLs out of that access log
+and add authentication first (checklist, "before any non-loopback exposure"). The Host allowlist
+(`127.0.0.1`, `localhost`, `testserver`; `testserver` is a test-client leftover still to be removed
+from production hosts) and the concurrency cap are local-use mitigations only.
 
 **10.2 Budget, retries, errors, logging.**
 
@@ -420,7 +545,7 @@ fronts the API (uvicorn `--no-access-log`, or a proxy log format without the req
 | --- | --- |
 | Federal text | `FederalStatute` via govinfo (Step 3): link-service HTML, with `POST /search` for discovery only. Candidates are U.S. Code cites in attributable writings, ranked by frequency, ties by `(title, section)`: a pure function of the corpus, so planner `statute_hints` pick and order **nothing** (they used to break ties, which let a model string reorder outbound requests). In local-only mode (default) text is read from the `statutes` table, which `python -m casescout.ingest statutes` fills (INGEST, govinfo, idempotent); a section never preloaded is simply absent |
 | Statute integrity and currency | `parse_usc_section` rejects markup a reader would not see: an inert `template`/`noscript`, or an element marked `hidden`/`aria-hidden="true"`/`display:none`/`visibility:hidden` or carrying a well-known hiding utility class (`hidden`, `d-none`, `sr-only`, `visually-hidden`, ...; defense in depth, stylesheets are not parsed), overlapping any tracked field (heading, statute, source credit, notes), and a repealed/omitted heading (a `repealedhead`/`omittedhead` field, or an ordinary head whose catchline is a standalone "Repealed."/"Omitted" disposition, bracketed or not; a catchline that merely starts with the word, like "Repealed rights of action", is a real title and is kept) that carries a statute body. An accepted section is stamped `parser="govinfo-usc-html-v3"` (a store preloaded under v2 reads as absent until `ingest statutes` is re-run); the verifier drops a `FederalStatute` without the current provenance (host plus non-empty text is no longer sufficient). `FederalStatute` carries `edition_year` and `current_through`; with no `current_through` the response adds the `STATUTE_CURRENCY_UNKNOWN` notice and the UI says "currency unknown". The store row carries the same fields (migration v2) |
-| Citation-only refs (Florida, or federal not resolved via govinfo) | `CitedStatuteRef(jurisdiction=<derived from the parsed citation: "U.S.C." → FEDERAL, "Fla. Stat."/"Florida Statutes" → FL; unparseable → dropped>, citation_text=<verified span>, source=SourceSpan, text_retrieved=False)`. Tests cover both an FL and a federal citation-only ref. Template: *"§ … cited in {case name}; statutory text not retrieved in this version."* |
+| Citation-only refs (Florida, or federal not resolved via govinfo) | `CitedStatuteRef(jurisdiction=<derived from the parsed citation: "U.S.C." → FEDERAL, "Fla. Stat."/"Florida Statutes" → FL; unparseable → dropped>, citation_text=<verified span>, source=SourceSpan, text_retrieved=False)`. Tests cover both an FL and a federal citation-only ref at the verifier; the shipped agent does **not** yet build `CitedStatuteRef`, so only `FederalStatute` reaches a response. Template: *"§ … cited in {case name}; statutory text not retrieved in this version."* |
 | Florida text | **Deferred** (no API; scraping is fragile). Optional post-19 `FloridaStatutesClient` behind the same interface |
 
 ---
@@ -434,7 +559,29 @@ cases are shown, not hidden). `authority_weight` is a tunable heuristic in
 `analysis/authority.py`, pinned by tests. **It is not a statement of law.**
 
 **12.2 Binding status.** `analysis/binding.assess(case, issue) -> BindingAssessment` is pure and
-independent of the weights. Inputs: law type, forum, court, precedential status, district, and
+independent of the weights. **Status: the tables below are a design reading of doctrine and are
+PENDING review by a Florida attorney** (see the checklist). Nothing should rely on binding or
+court-authority output before that sign-off; the UI and the README say so.
+
+**Forum-provenance gate (Step 18b, audit H5; input provenance, not doctrine).** Every table below
+is read **only when `Issue.forum_provenance` is `USER_SELECTED`**: the user chose their court from
+`ForumChoice` (an unnamed `<select id=forum>` in the page; the optional `forum` field on `/research`
+and `/compare`; an unknown value is a 422 naming `forum`, never echoing the value). A forum the model
+inferred from the description (the default) or none yields **UNDETERMINED / `FORUM_NOT_CONFIRMED`
+with no conditions for every case, with no exception**, plus the `FORUM_UNCONFIRMED` notice. In
+particular a published U.S. Supreme Court decision on a federal question is UNDETERMINED until a
+court is selected: SCOTUS is only ever a *case's* court, not a user forum, and treating it as
+forum-independent is **deferred** (it needs a signal independent of the planner, because `law_type`
+is model-inferred, plus attorney sign-off). SCOTUS still binds everywhere once a forum *is* selected.
+The verifier backstops the gate: `verify.decide` takes the *stored* case, and when
+`VerificationEvidence.forum_confirmed` is false it normalizes the whole assessment to
+UNDETERMINED / `FORUM_NOT_CONFIRMED` with no conditions (so a draft cannot carry a binding claim
+through). The self-check skips `NO_BINDING_TOP5` in that case (§7).
+
+The former assumptions **A1** (a federal appellate forum is the 11th Cir.) and **A2** (a federal
+forum with no district sits in the 11th Cir.) are **retired**: an unknown or unparsed federal forum
+stays unspecified, and an unknown model district is `None`, never a circuit. This is strictly more
+conservative (attorney question (a): confirm the removal). Inputs: law type, forum, court, precedential status, district, and
 conflict state. It returns **UNDETERMINED** whenever a needed input is unknown (forum or its
 district, law type, or, where it matters, conflict state). The MVP does **not** detect
 inter-district conflicts, so conflict state is always "unchecked". `MIXED`/`UNKNOWN` law type
@@ -469,16 +616,43 @@ BINDING on federal questions and everything else is UNDETERMINED in the MVP.
 | `flnd/flmd/flsd` | PERSUASIVE (not binding even in-district) | PERSUASIVE |
 
 *Notes.* Florida uses "recede from" for overruling its own precedent (feeds §12.3). The 6th DCA
-(2023) redrew the districts, so district identity is date-dependent. `fl_district` is parsed
-from the court/docket string, or is `None` → UNDETERMINED. **These tables are a design reading
-of doctrine; a Florida practitioner must check them before Step 11 merges.**
+(2023) redrew the districts, so district identity is date-dependent: a decision attributed to the
+6th district but filed before 2023-01-01 is treated as "unknown district". `fl_district` is parsed
+from the court/docket string, or is `None` → UNDETERMINED. Further encoded rules (each tagged in
+the `binding.py` docstring, which is the review register):
+
+* **E1** (extension): in a DCA forum, `scotus` and the federal courts are read as in the
+  Florida-trial-court table (those rows depend only on the forum being a state court).
+* A would-be-binding case whose precedential status is neither Published nor Unpublished (Unknown,
+  Errata, Separate, ...) is UNDETERMINED, not "unpublished".
+* The non-precedential rule applies *before* any district check: an unpublished decision is
+  PERSUASIVE / `NON_PRECEDENTIAL` whatever its district.
+* A court id outside the registry, a federal trial forum with no confirmed in-scope district, and a
+  SCOTUS "forum" (not selectable) are UNDETERMINED.
+* `MIXED`/`UNKNOWN` law type: both branches are evaluated and a result is returned only if they
+  agree (federal-question basis reported; `NON_PRECEDENTIAL` preferred if either produced it;
+  conditions unioned).
+* A plurality opinion is always UNDETERMINED / `PLURALITY_OPINION` (§8.8).
+* Pardo (an other-district DCA) can never resolve to BINDING in the MVP: conflict state is
+  "unchecked", so it yields UNDETERMINED + `INTER_DISTRICT_CONFLICT_UNCHECKED`.
+* Florida trial courts are offered **by the DCA district that reviews them**. A judicial-circuit or
+  county-to-district mapping needs a dated table (the 2023 realignment); the 6th-district options are
+  labelled "(created 2023)" in the UI.
+
+**Open attorney questions** (listed in full in the checklist): (a) confirm removing A1/A2; (b) trial
+courts by DCA district versus by circuit or county; (c) whether SCOTUS-on-a-federal-question may be
+forum-independent; plus P1–P5 in `binding.py` (6th-DCA identity, Pardo, Erie/prior-panel, Bonner,
+the unpublished cap). The weights in `analysis/authority.py` are a tunable heuristic, not doctrine.
 
 **12.3 Good-law caution signal (heuristic; never says "good law").** (1) *Remote co-occurrence*
-(**only if the operator gate is on**; `GoodLawChecker` receives the same injected `remote`, else
-`None`): one cached search per top case, `cites:<opinion_id>` with the phrases overrule(d), recede(d)
+(**only if the operator gate is on**; `GoodLawChecker` receives a `NegativeTreatmentSearch` adapter
+(`CourtListenerNegativeTreatment`, one `cites:` + phrase query per opinion id, first page only, built by
+the composition root only then), else `None`): one cached search per top case, `cites:<opinion_id>` with the phrases overrule(d), recede(d)
 from, abrogate(d), disapprove(d), quash(ed), vacate(d), reverse(d), superseded by statute.
 (2) *Local proximity:* in citing opinions we hold, locate the target (anchor, citation, or name)
-and look for a phrase within ±250 characters; overrule/recede count only from a court of equal
+and look for a phrase within ±250 characters, with both anchors inside **one eligible court span**
+(never across a writing boundary; a plurality is excluded; ≤ 200 citing clusters and ≤ 5M characters,
+else `UNKNOWN`); overrule/recede count only from a court of equal
 or higher authority. Result: **POSSIBLE_NEGATIVE_TREATMENT** = proximity hit, evidence shown as
 `SourceSpan`s; **NO_NEGATIVE_SIGNAL_FOUND** = remote and local checks both ran, no hits; **UNKNOWN** = not
 checked, gate off with no local hit (local corpus alone is not enough to claim no signal), or
@@ -493,7 +667,7 @@ A single `index.html` with vanilla JS and hand-written CSS, served from `web/sta
 process, no build step, no CDN, strict CSP. With scripting disabled or failed the form cannot leak
 the description in a URL: the controls carry no `name` (the script reads them by id), the form is
 `method="post"` with no action, the submit button ships `disabled` until the handler is attached,
-and the app disables trailing-slash redirects (a redirect `Location` would reflect a query). Two columns, "May help you (model-assessed)" and "Opposing side may
+and the app disables trailing-slash redirects (a redirect `Location` would reflect a query). The page states, next to the input, that the description is sent to the configured model provider (claim M, §1 H7), keeps the not-legal-advice disclaimer sticky and always visible, and offers an optional, unnamed **"Which court are you in?"** select (`ForumChoice`, default "not specified"): without a choice no binding status is stated (§12.2). Two columns, "May help you (model-assessed)" and "Opposing side may
 cite (model-assessed)". Each card has two visibly separate parts (Step 18d): a **verified excerpt**
 (the court's exact text with a little stored context, the writing role, framing flags and nested
 citations marked "not independently checked") and a **model assessment** (which side the excerpt
@@ -557,7 +731,7 @@ CI runs `-m "not ml and not live"`. It never hits real APIs or downloads models.
 | --- | --- | --- |
 | 2 CourtListener client | `sources/` | **Includes `AllowlistTransport`, the HTTP cache, persisted `ApiBudget`, and `RemoteQuery`.** Returns DTOs (domain models arrive in Step 4) |
 | 3 govinfo client | `sources/govinfo.py` | Federal only. Same HTTP layer and allowlist |
-| 4 Domain models | `domain/`, `tests/test_architecture.py` | **Adds** `Opinion`, `Chunk`, `SourceSpan`, provenance types, `Forum`, `BindingAssessment`, `GoodLawSignal`, `RankedCase`, `ResearchResponse`, `VOCAB`, and the court registry (with `ca5` cutoff) |
+| 4 Domain models | `domain/`, `tests/test_domain_boundaries.py` | **Adds** `Opinion`, `Chunk`, `SourceSpan`, provenance types, `Forum`, `BindingAssessment`, `GoodLawSignal`, `RankedCase`, `ResearchResponse`, `VOCAB`, and the court registry (with `ca5` cutoff) |
 | 5 Ingestion | `ingest/`, `store/` | FTS5, Chroma, writing attribution, `ca5` seeds with `dateFiled:[* TO 1981-09-30]`. **Drop `duckdb`** |
 | 6 Hybrid retriever | `retrieval/` | Filters + remote gate |
 | 7 Citation graph | `graph/`, `sources.opinions_cited` | Adds `eyecite` |
@@ -565,15 +739,23 @@ CI runs `-m "not ml and not live"`. It never hits real APIs or downloads models.
 | 9 Issue extractor | `llm/`, `analysis/issues.py` | **Builds the LLM wrapper** (Protocol, `anthropic_provider.py`, `FakeProvider`). Vocab-constrained schema |
 | 10 Stance classifier | `analysis/{stance,quotes}.py` | Attributable-span check |
 | 11 Reranker | `analysis/{authority,binding,rerank}.py` | Binding tables. **Practitioner sign-off** |
-| 12 Verifier | `analysis/{evidence,verify,textguard,templates}.py` | Pure/impure split. §8.6 tests |
+| 12 Verifier | `analysis/{evidence,verify,textguard}.py`, `domain/templates.py` | Pure/impure split. §8.6 tests. `TemplateText` is a validated type: only registered fixed fragments pass |
 | 13 Agent loop | `agent/` | Self-check, budgets, provenance-typed assembly |
-| 14 API | `api/` | Sync agent in a threadpool. `create_app(settings, deps=None)`: long-lived collaborators (embedder, vectors, graph, clients, `ApiBudget`, agent) are built once in the lifespan via `composition`; `POST /research`, `GET /health`, `GET /` (placeholder until Step 15). Errors are RFC 7807 problems built from fixed strings only (no exception message, input, or traceback); a pure-ASGI middleware adds `X-Request-ID`, a 64 KiB body cap, and CSP / nosniff / no-referrer / frame-deny headers to every response, including 500s. `/docs` and `/openapi.json` are off. FastAPI's built-in OpenTelemetry is forced off (it can export exception text and bodies); the `casescout` logger does not propagate to root (tracebacks stay out of any root handler); `TrustedHostMiddleware` allows only loopback hosts (DNS rebinding); `api_max_concurrent_research` (default 2) caps in-flight `/research` runs, extra requests get an immediate 429. **Step 18, REQUIRED before any non-loopback exposure: real authentication and a launcher that defaults to binding 127.0.0.1** (neither exists yet; the Host and concurrency guards are local-use mitigations only). Deferred: real court resolver (needs a CourtListener `/dockets/` route, not allowlisted, so the fetch path stays skipped), the UI (Step 15, done), `/compare` (Step 16, done). Note: the `CitationGraph` is built at startup, so it can lag the live `corpus_size` in `/health` until restart |
-| 15 Frontend | `web/static` | §13 |
+| 14 API | `api/` | Sync agent in a threadpool. `create_app(settings, deps=None)`: long-lived collaborators are built once in the lifespan via `composition`; `POST /research`, `GET /health`, the static page. Errors are RFC 7807 problems built from fixed strings only (no exception message, input, or traceback); a pure-ASGI middleware adds `X-Request-ID`, a 64 KiB body cap, and CSP / nosniff / no-referrer / frame-deny headers to every response, including 500s. `/docs` and `/openapi.json` are off; FastAPI's built-in OpenTelemetry is forced off; the `casescout` logger does not propagate to root; `TrustedHostMiddleware` allows loopback hosts only (DNS rebinding); `api_max_concurrent_research` (default 2) caps in-flight runs (extra requests get an immediate 429). **No authentication exists.** Step 19 added the loopback-default launcher (§10.1); real auth is still required before any non-loopback exposure (checklist). Deferred: a real court resolver (needs a CourtListener `/dockets/` route, not allowlisted, so the lookup-confirmed fetch path stays skipped), and a `/health` `corpus_size` that lags the startup graph snapshot |
+| 15 Frontend | `web/static` | §13. Located by path from the source tree (`api/static.py`), so it works for an editable install and fails loudly as a wheel install; packaging it as package data is open |
 | 16 Baseline | `evals/baseline.py`, `evals/failures.py`, `evals/compare.py`, `domain/compare.py`, `/compare` | Counts + redaction only. `POST /compare` is registered only when `CASESCOUT_ENABLE_COMPARE` is set (else 404). Baseline = semantic top-10 (`CASESCOUT_BASELINE_TOP_K`), no filters/graph, ONE metered call; its items are classified with the Step 10-12 gates, one category each in precedence order nonexistent_citation > unknown_case_name > unverifiable_quote > dissent_sourced > out_of_jurisdiction. Verified items are rendered from the store; failed items are counts plus `[redacted: unverified authority]`; `CompareResult` has no baseline-authored text (`guard_report` + `check_report_shape`). The harness, suites and metrics are Step 17; no UI for compare |
-| 17 Eval harness | `evals/` | Offline in CI |
-| 18 Security pass | all | H2, H4, H5, H7, budget abuse, PII logging, CSP |
-| 19 Docs + demo | README, `docs/` | Disclaimer, egress disclosure, ingest walkthrough |
+| 17 Eval harness | `evals/` | Offline in CI. `suites/core.toml` (27 scenarios) over a 69-case synthetic corpus, an independent oracle (allowed courts and dates the product never sets), `zero_unverified_authority` un-waivable, and the H2 attribution gate (316 cases, 0 leaks). Proves *invariants*, not model quality; live numbers need a key |
+| 18 Security pass | all | Split 18a–18d. **18a** local-only sources, SDK lockdown, pinned destination, offline serving embedder; **18b** forum-provenance binding gate (§12.2); **18c** per-writing typed attribution, one read gate, re-verify on read (§8.3); **18d** verified excerpt vs model assessment (§8.8). Open Medium/Low items are in the checklist |
+| 19 Docs + demo | README, `docs/`, `scripts/demo.py`, `serve.py` | README with the not-legal-advice disclaimer and the two separate egress claims; an offline quickstart and demo (`scripts/demo.py`); the loopback launcher; this reconciliation; `docs/PRE_LIVE_CHECKLIST.md` |
 
-**New settings** (added by the step that needs them): `CASESCOUT_CL_PER_{MINUTE,HOUR,DAY}`,
-`CASESCOUT_CL_QUERY_RESERVE`, `CASESCOUT_GOVINFO_PER_HOUR`, `CASESCOUT_GOVINFO_WWW_PER_MINUTE`, `CASESCOUT_REMOTE_SEARCH_ENABLED=false`,
-`CASESCOUT_MAX_ITERATIONS`, `CASESCOUT_REQUEST_*_BUDGET`, `CASESCOUT_ENABLE_COMPARE=false`.
+**Settings** (all `CASESCOUT_`-prefixed except the unprefixed secrets; `.env.example` is the annotated list):
+`LOCAL_ONLY_SOURCES=true` (§6.2), `REMOTE_SEARCH_ENABLED=false`, `INBOUND_EXPANSION_ENABLED=false`,
+`LLM_PROVIDER`, `LLM_MODEL`, `LLM_MAX_TOKENS=1024`, `LLM_TIMEOUT_SECONDS=30`, `LLM_TRANSPORT_RETRIES=1`,
+`MAX_ITERATIONS=3`, `REQUEST_LLM_CALLS_BUDGET=40`, `REQUEST_LLM_INPUT_TOKENS_BUDGET=250000`,
+`REQUEST_LLM_OUTPUT_TOKENS_BUDGET=20000`, `REQUEST_CL_CALLS_BUDGET=10`, `REQUEST_LOOKUP_CALLS_BUDGET=2`,
+`REQUEST_WALL_CLOCK_SECONDS=120`, `API_MAX_CONCURRENT_RESEARCH=2`, `ENABLE_COMPARE=false`,
+`BASELINE_TOP_K=10`, `BASELINE_MAX_TOKENS=2048`, `CL_PER_{MINUTE,HOUR,DAY}`, `CL_QUERY_RESERVE`,
+`CL_LOOKUP_PER_MINUTE`, `CL_QUERY_MAX_WAIT`, `GOVINFO_PER_HOUR`, `GOVINFO_WWW_PER_MINUTE`, the HTTP size
+and cache limits, and the corpus knobs `EMBEDDER` (`bge` | `hashing`), `VECTOR_STORE` (`chroma` |
+`memory`), `METADATA_DB_PATH`, `CHROMA_PATH`, `HF_CACHE_PATH`. Secrets: `ANTHROPIC_API_KEY`,
+`COURTLISTENER_API_TOKEN`, `GOVINFO_API_KEY`, `OPENAI_API_KEY` (read as `SecretStr`, never logged).

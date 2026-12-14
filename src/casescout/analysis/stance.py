@@ -24,7 +24,10 @@ One case per call. The case text is UNTRUSTED, so the design assumes it is hosti
   cue NEVER drops the case.
 
 Caching is the agent's job (Step 13; this module cannot import ``store``). Cache key design:
-``(cluster_id, issue hash, prompt_version, model)``; see ``StanceClassifier.prompt_version``.
+``(cluster_id, issue hash, prompt_version, model)`` PLUS the store's attribution fingerprint of the
+cluster (every writing's text hash, type, spans, tier and attribution version), and a cached
+passage is re-verified on every read (``quotes.reverify_span``); see ``agent/classify.py`` and
+``StanceClassifier.prompt_version``.
 """
 
 from __future__ import annotations

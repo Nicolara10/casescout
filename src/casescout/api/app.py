@@ -94,9 +94,10 @@ TELEMETRY_OFF = {
 }
 
 # DNS-rebinding guard: a browser tricked into resolving an attacker's name to 127.0.0.1 sends that
-# name in ``Host``. SECURITY (Step 18, REQUIRED before ANY non-loopback exposure): there is no
-# authentication yet and no launcher that pins the bind host. Add real auth and default the server
-# to 127.0.0.1 first; these two guards (Host check, concurrency cap) are local-use mitigations only.
+# name in ``Host``. SECURITY (REQUIRED before ANY non-loopback exposure): there is no
+# authentication yet. ``python -m casescout.serve`` binds 127.0.0.1 by default and refuses anything
+# else until real auth exists; these two guards (Host check, concurrency cap) are local-use
+# mitigations only. See docs/PRE_LIVE_CHECKLIST.md.
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
 RETRY_AFTER_BUSY = "10"
 

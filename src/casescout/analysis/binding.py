@@ -105,7 +105,7 @@ legal correctness a Florida practitioner must check.
   not reused.
 * ASSUMPTION A3: a federal TRIAL forum whose ``federal_district`` is missing or is not a registry
   district court is out of scope / unspecified (UNDETERMINED).
-* ASSUMPTION A4: a federal SUPREME forum (SCOTUS itself) is out of scope (UNDETERMINED). It can be
+* ASSUMPTION A4: a federal SUPREME forum (SCOTUS itself) is out of scope (UNDETERMINED).
   It is not a selectable forum (``ForumChoice`` has no SCOTUS member; SCOTUS is only ever a CASE's
   court), so this row is reachable only by constructing a ``Forum`` directly.
 * ATTORNEY QUESTION (c), design question for the Florida-practitioner review: every status,

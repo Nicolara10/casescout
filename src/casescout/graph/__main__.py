@@ -14,7 +14,7 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from casescout.config import get_settings
+from casescout.config import SettingsError, get_settings
 from casescout.graph.builder import EdgeBuildReport, build_inbound_edges, build_local_edges
 from casescout.graph.graph import CitationGraph
 from casescout.sources import Priority, SourceError
@@ -65,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 failed = bool(report.errors)
             graph = CitationGraph.from_store(store)
             print(f"graph: {len(graph)} case(s), {graph.edge_count} cites edge(s)")
-    except (SourceError, RuntimeError, OSError) as exc:
+    except (SettingsError, SourceError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 1 if failed else 0

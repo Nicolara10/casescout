@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, model_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -152,6 +152,24 @@ def check_local_only(settings: Settings) -> None:
         )
 
 
+class SettingsError(ValueError):
+    """A configuration the app refuses, as ONE clean line (no pydantic dump, URL or input value)."""
+
+
+def _settings_error_line(exc: ValidationError) -> str:
+    # Only the message (and the field name, when there is one): never ``input``, which can hold a
+    # rejected value, and never pydantic's "for further information" URL or error type.
+    parts: list[str] = []
+    for item in exc.errors(include_url=False, include_context=False, include_input=False):
+        message = " ".join(str(item["msg"]).removeprefix("Value error, ").split())
+        field = ".".join(str(p) for p in item["loc"])
+        parts.append(f"{field}: {message}" if field else message)
+    return "; ".join(parts) or "invalid configuration"
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    try:
+        return Settings()
+    except ValidationError as exc:
+        raise SettingsError(_settings_error_line(exc)) from None

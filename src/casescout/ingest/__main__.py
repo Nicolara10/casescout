@@ -20,7 +20,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from casescout.config import Settings, get_settings
+from casescout.config import Settings, SettingsError, get_settings
 from casescout.domain import get_courts
 from casescout.ingest.pipeline import IngestReport, run_ingest
 from casescout.ingest.seeds import SeedError, load_seeds, plan_queries
@@ -90,7 +90,7 @@ def run_statutes_command(argv: Sequence[str]) -> int:
                 report = run_statute_preload(store, client, limit=args.limit)
         finally:
             client.close()
-    except (SourceError, RuntimeError, OSError) as exc:
+    except (SettingsError, SourceError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(report.summary())
@@ -99,6 +99,28 @@ def run_statutes_command(argv: Sequence[str]) -> int:
     for message in report.errors:
         print(f"error: {message}", file=sys.stderr)
     return 1 if report.errors else 0
+
+
+def _reattribute_vectors(settings: Settings) -> VectorStore | None:
+    """The vector store whose ``attributable`` metadata reattribution should refresh, or ``None``.
+
+    Reattribution recomputes spans from STORED text; it needs no embedder. The embedder (and the
+    ``[ml]`` extra) are needed only to open a persisted Chroma collection, so they are built here,
+    lazily, and only when a persisted collection exists. A memory store holds nothing to refresh, a
+    machine that never ingested has no collection, and a machine without ``[ml]`` cannot open one;
+    in each case this is skipped. That is safe: that metadata is advisory, and every read goes
+    through ``eligible_spans`` (a stale flag cannot surface text)."""
+    if settings.vector_store != "chroma" or not settings.chroma_dir.exists():
+        return None
+    try:
+        return build_vector_store(settings, build_embedder(settings, offline=True))
+    except (ImportError, RuntimeError, OSError) as exc:
+        print(
+            f"note: vector metadata not refreshed ({exc}); stored attribution is updated and "
+            "reads are gated by it. Re-run with the [ml] extra to refresh it.",
+            file=sys.stderr,
+        )
+        return None
 
 
 def run_reattribute_command(argv: Sequence[str]) -> int:
@@ -123,12 +145,10 @@ def run_reattribute_command(argv: Sequence[str]) -> int:
     try:
         settings = get_settings()
         logging.getLogger("casescout").setLevel(settings.log_level.upper())
-        vectors: VectorStore | None = None
-        if not args.skip_vectors:
-            vectors = build_vector_store(settings, build_embedder(settings, offline=True))
+        vectors = None if args.skip_vectors else _reattribute_vectors(settings)
         with MetadataStore(settings.metadata_db_file) as store:
             report = run_reattribute(store, vectors)
-    except (RuntimeError, OSError) as exc:
+    except (SettingsError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(report.summary())
@@ -205,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
         finally:
             client.close()
-    except (SeedError, SourceError, RuntimeError, OSError) as exc:
+    except (SettingsError, SeedError, SourceError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     _print_report(report)
